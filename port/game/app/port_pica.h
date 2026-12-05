@@ -7,6 +7,14 @@
 #define PORT_PICA_H
 #ifdef __3DS__
 #include <3ds.h>
+
+/* (main_3ds.c) PORT_NO_HIGH_CORES=1 in env.txt: the threads asked for on a
+ * New 3DS's cores 2 and 3 go to core 0 instead (testing Rosalina's menu,
+ * which froze the console) */
+Thread Port_ThreadCreate(ThreadFunc entry, void *arg, size_t stack, int prio, int core, bool detached);
+#ifndef PORT_THREAD_CREATE_REAL
+#define threadCreate(entry, arg, stack, prio, core, detached) Port_ThreadCreate(entry, arg, stack, prio, core, detached)
+#endif
 #include <citro3d.h>
 #include <nitro_port_gx3d.h>
 #include <nitro_port_gx3d_vertex.h>

@@ -2573,6 +2573,37 @@ static void FpsTick(int pictures)
  * screens the present leaves out as unchanged: 2026-12-04.) sScreenRepeats:
  * V-blanks with nothing handed (the queue empty, or sScreenGpuLate: the
  * GPU's thread hadn't taken the last). */
+#undef threadCreate
+Thread Port_ThreadCreate(ThreadFunc entry, void *arg, size_t stack, int prio, int core, bool detached)
+{
+    static int sNoHigh = -1;
+
+    if (sNoHigh < 0) {
+        const char *v = getenv("PORT_NO_HIGH_CORES");
+
+        sNoHigh = v != NULL && atoi(v) != 0;
+    }
+    if (sNoHigh && core >= 2) {
+        core = 0;
+    }
+    return threadCreate(entry, arg, stack, prio, core, detached);
+}
+#define threadCreate(entry, arg, stack, prio, core, detached) Port_ThreadCreate(entry, arg, stack, prio, core, detached)
+
+/* Whether the port asks for a share of core 1, the system's core
+ * (APT_SetAppCpuTimeLimit) for its helpers (engine B's 2D, the 3D image's
+ * conversion, the sound): no, unless PORT_CORE1=1 in env.txt. With them
+ * there, Rosalina's menu (L+Down+Select) froze the whole console when it
+ * paused or resumed the program, and the game ran slower, 47 frames a
+ * second against 59 with the C-Gear's screen and 3D on (2026-12-05): the
+ * system's share of that core holds them up more than they help. */
+static int Core1Allowed(void)
+{
+    const char *v = getenv("PORT_CORE1");
+
+    return v != NULL && atoi(v) != 0;
+}
+
 static void PacerThreadMain(void *arg)
 {
     (void)arg;
@@ -2581,6 +2612,18 @@ static void PacerThreadMain(void *arg)
         int handed = 0, empty;
 
         gspWaitForVBlank();
+        {
+            /* (a V-blank long after the last: the program was paused, by
+             * Rosalina's menu or the HOME Menu; logged, for what follows) */
+            static u64 sLastVBlank;
+            u64 now = svcGetSystemTick();
+
+            if (sLastVBlank != 0 && now - sLastVBlank > SYSCLOCK_ARM11 / 4) {
+                NitroPort_Log("[pacer] resumed: no V-blank for %lu ms",
+                              (unsigned long)((now - sLastVBlank) / (SYSCLOCK_ARM11 / 1000)));
+            }
+            sLastVBlank = now;
+        }
         LightLock_Lock(&sPresentLock);
         empty = sPresentFifoN == 0;
         if (!empty && sPresentWaiting < 0) {
@@ -3535,6 +3578,8 @@ static void StartPacer(void)
  * game's thread takes the state they're drawn from and goes on with the
  * next frame. PORT_DISPLAY_THREAD=0 in env.txt keeps them on the game's
  * thread (debug builds). */
+static void StopAt(int stage);
+
 static void StartDisplayThread(s32 priority)
 {
     int core;
@@ -3570,7 +3615,9 @@ static void StartDisplayThread(s32 priority)
         }
     }
     if (sDisplayThread != NULL) {
+        StopAt(7);
         StartPacer();
+        StopAt(8);
 #if PORT_DEBUG
         if (getenv("PORT_SUB2D_THREAD") != NULL && atoi(getenv("PORT_SUB2D_THREAD")) == 0) {
             return;
@@ -3581,7 +3628,7 @@ static void StartDisplayThread(s32 priority)
         LightEvent_Init(&sSubDone, RESET_ONESHOT);
         LightEvent_Init(&sCapGo, RESET_ONESHOT);
         LightEvent_Init(&sCapDone, RESET_ONESHOT);
-        if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(80))) {
+        if (Core1Allowed() && R_SUCCEEDED(APT_SetAppCpuTimeLimit(80))) {
             sSubThread = threadCreate(SubThreadMain, NULL, 64 * 1024, priority, 1, false);
         }
         NitroPort_Log("[display] engine B's 2D %s", sSubThread != NULL ? "on core 1" : "on the display thread");
@@ -4722,7 +4769,8 @@ static void SoundMain(void *arg)
 
 static void StartSound(s32 priority)
 {
-    Result result = ndspInit();
+    /* (PORT_SOUND=0 in env.txt: no DSP at all, for testing) */
+    Result result = getenv("PORT_SOUND") != NULL && atoi(getenv("PORT_SOUND")) == 0 ? -1 : ndspInit();
     int i;
 
     if (R_SUCCEEDED(result)) {
@@ -4753,7 +4801,7 @@ static void StartSound(s32 priority)
      * rather than preempting it on core 0: the sound driver's mixing was
      * time taken out of the game's frame. Core 0 if the share is refused. */
     sSoundThread = NULL;
-    if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(80))) {
+    if (Core1Allowed() && R_SUCCEEDED(APT_SetAppCpuTimeLimit(80))) {
         sSoundThread = threadCreate(SoundMain, NULL, 64 * 1024, priority - 2, 1, false);
     }
     if (sSoundThread == NULL) {
@@ -5666,6 +5714,27 @@ __attribute__((noreturn)) void NitroPort_ResetSystem(u32 parameter)
 
 Handle Port_MainThreadHandle;
 
+/* (PORT_STOP_AT=N in env.txt, for finding what Rosalina's menu can't
+ * resume: start-up stops at stage N and the program only waits there,
+ * the HOME Menu still working. 1: the screens set up; 4: and the prefetch
+ * and the stall watch; 5: and the geometry's threads; 6: and the GPU's
+ * thread; 2: and the display's and the pacer's; 3: and the game's) */
+static void StopAt(int stage)
+{
+    const char *v = getenv("PORT_STOP_AT");
+
+    if (v == NULL || atoi(v) != stage) {
+        return;
+    }
+    NitroPort_Log("[pokebw2] stopped at stage %d (PORT_STOP_AT)", stage);
+    LogFlush();
+    while (aptMainLoop()) {
+        svcSleepThread(100000000LL);
+    }
+    gfxExit();
+    exit(0);
+}
+
 int main(int argc, char **argv)
 {
     bool isNew3ds = false;
@@ -5697,7 +5766,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-cgear)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-rosalina)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */
@@ -5906,9 +5975,11 @@ int main(int argc, char **argv)
 
     ClearScreens();
     NitroPort_Log("[pokebw2] cleared");
+    StopAt(1);
 
     /* A New 3DS's faster clock (804 MHz and the L2 cache). */
-    if (R_SUCCEEDED(APT_CheckNew3DS(&isNew3ds)) && isNew3ds) {
+    if (R_SUCCEEDED(APT_CheckNew3DS(&isNew3ds)) && isNew3ds &&
+        (getenv("PORT_SPEEDUP") == NULL || atoi(getenv("PORT_SPEEDUP")) != 0)) {
         osSetSpeedupEnable(true);
     }
     NitroPort_Log("[pokebw2] speed");
@@ -6034,6 +6105,7 @@ int main(int argc, char **argv)
     StartPrefetch(priority);
 #if PORT_DEBUG
     StartStallWatch();
+    StopAt(4);
     {
         extern int NitroPort_Render2DStageOn;
 
@@ -6042,8 +6114,11 @@ int main(int argc, char **argv)
 #endif
     StartGeometryThread(priority);
     StartGeometryStageB(priority);
+    StopAt(5);
     StartGpuThread(priority);
+    StopAt(6);
     StartDisplayThread(priority);
+    StopAt(2);
 #if PORT_DEBUG
     IdleMeterStart();
     if (getenv("PORT_CONV_KEEP") != NULL) {
@@ -6072,6 +6147,7 @@ int main(int argc, char **argv)
     }
 #endif
     StartSound(priority);
+    StopAt(3);
 
     /* The main thread only watches: the game's own threads do the work.
      * A game that stops making frames may be waiting for a part of the
