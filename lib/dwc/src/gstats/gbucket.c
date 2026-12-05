@@ -116,7 +116,12 @@ void *BucketConcat(bucketset_t set, char *name, void *value) {
 }
 
 // The average of nvals values and one more, which counts it
+#if defined(SDK_PORT_3DS)
+// (the port: num read before it counts the new value, as MWCC's code does; GCC may count it first)
+#define BUCKET_AVG(cur, new, num) ((num)++, ((cur) * ((num) - 1) + (new)) / (num))
+#else
 #define BUCKET_AVG(cur, new, num) (((cur) * (num) + (new)) / (++(num)))
+#endif
 
 void *BucketAvg(bucketset_t set, char *name, void *value) {
     bucket_t *bucket = DoFind(set, name);

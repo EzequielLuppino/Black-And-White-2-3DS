@@ -8,7 +8,9 @@
  */
 
 #include <3ds.h>
+#include <malloc.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../port_platform.h"
 
@@ -40,6 +42,105 @@ void NitroPortPlatform_Wait(NitroPortSignal *signal)
 void NitroPortPlatform_Post(NitroPortSignal *signal)
 {
     LightSemaphore_Release(&signal->sem, 1);
+}
+
+/* ---------------------------------------------------------------- fibers */
+
+struct NitroPortFiber {
+    uint32_t *sp;            /* its saved stack pointer while switched away */
+    void *stack;             /* NULL: a thread's own */
+    uint32_t stackSize;
+    void (*entry)(void *);
+    void *arg;
+};
+
+/* (the switch, in ARM: AAPCS's callee-saved registers r4-r11, lr and d8-d15
+ * pushed on the old stack, its stack pointer saved, the new one's loaded and
+ * its registers popped. A new fiber's stack is laid out as if it had been
+ * switched away from at FiberStart, with r4 its fiber and r5 FiberMain.) */
+void NitroPort_FiberSwap(uint32_t **save, uint32_t *load);
+void NitroPort_FiberStart(void);
+__asm__(".arm\n"
+        ".align 2\n"
+        ".global NitroPort_FiberSwap\n"
+        ".type NitroPort_FiberSwap, %function\n"
+        "NitroPort_FiberSwap:\n"
+        "    push {r4-r11, lr}\n"
+        "    vpush {d8-d15}\n"
+        "    str sp, [r0]\n"
+        "    mov sp, r1\n"
+        "    vpop {d8-d15}\n"
+        "    pop {r4-r11, pc}\n"
+        ".global NitroPort_FiberStart\n"
+        ".type NitroPort_FiberStart, %function\n"
+        "NitroPort_FiberStart:\n"
+        "    mov r0, r4\n"
+        "    blx r5\n"
+        "    bkpt #0\n");
+
+static void FiberMain(NitroPortFiber *fiber)
+{
+    fiber->entry(fiber->arg);
+    NitroPort_Log("[nitro] a fiber's function came back");
+    svcBreak(USERBREAK_PANIC);
+}
+
+NitroPortFiber *NitroPortPlatform_ThreadFiber(void)
+{
+    NitroPortFiber *fiber = calloc(1, sizeof(*fiber));
+
+    if (fiber == NULL) {
+        NitroPort_Log("[nitro] out of memory for a fiber");
+        svcBreak(USERBREAK_PANIC);
+    }
+    return fiber;
+}
+
+NitroPortFiber *NitroPortPlatform_NewFiber(void (*entry)(void *), void *arg, uint32_t stackSize)
+{
+    NitroPortFiber *fiber = calloc(1, sizeof(*fiber));
+    uint32_t *top;
+
+    /* (as the threads had: the game's stacks were sized for the DS, and the
+     * port's and GCC's code need more) */
+    if (stackSize < 64 * 1024) {
+        stackSize = 64 * 1024;
+    }
+    stackSize = (stackSize + 7u) & ~7u;
+    if (fiber == NULL || (fiber->stack = memalign(8, stackSize)) == NULL) {
+        free(fiber);
+        return NULL;
+    }
+    fiber->stackSize = stackSize;
+    fiber->entry = entry;
+    fiber->arg = arg;
+    top = (uint32_t *)((uint8_t *)fiber->stack + stackSize);
+    /* d8-d15 (16 words), r4-r11 (8), lr: popped by the first switch to it */
+    fiber->sp = top - 25;
+    memset(fiber->sp, 0, 25 * sizeof(uint32_t));
+    fiber->sp[16] = (uint32_t)(uintptr_t)fiber;      /* r4 */
+    fiber->sp[17] = (uint32_t)(uintptr_t)FiberMain;  /* r5 */
+    fiber->sp[24] = (uint32_t)(uintptr_t)NitroPort_FiberStart; /* lr: pc */
+    return fiber;
+}
+
+void NitroPortPlatform_SwitchFiber(NitroPortFiber *from, NitroPortFiber *to)
+{
+    NitroPort_FiberSwap(&from->sp, to->sp);
+}
+
+void NitroPortPlatform_FreeFiber(NitroPortFiber *fiber)
+{
+    if (fiber != NULL) {
+        free(fiber->stack);
+        free(fiber);
+    }
+}
+
+void NitroPortPlatform_FiberStack(const NitroPortFiber *fiber, uintptr_t *top, uintptr_t *bottom)
+{
+    *bottom = (uintptr_t)fiber->stack;
+    *top = fiber->stack != NULL ? (uintptr_t)fiber->stack + fiber->stackSize : 0;
 }
 
 /* The program can watch every new thread (to install its crash handler). */
@@ -104,6 +205,19 @@ int NitroPortPlatform_StartThread(void (*entry)(void *), void *arg, uint32_t sta
             thread = threadCreate(ThreadMain, info, stackSize, priority, -2, true);
         }
         NitroPort_Log("[nitro] a thread started after %d tries%s", tries, thread == NULL ? ": not at all" : "");
+        if (thread == NULL) {
+            /* (the process's thread limit, against how many it has) */
+            Handle limit;
+            ResourceLimitType type = RESLIMIT_THREAD;
+            s64 now = -1, most = -1;
+
+            if (R_SUCCEEDED(svcGetResourceLimit(&limit, CUR_PROCESS_HANDLE))) {
+                svcGetResourceLimitCurrentValues(&now, limit, &type, 1);
+                svcGetResourceLimitLimitValues(&most, limit, &type, 1);
+                svcCloseHandle(limit);
+            }
+            NitroPort_Log("[nitro] the process's threads: %d of at most %d", (int)now, (int)most);
+        }
     }
     if (thread == NULL) {
         free(info);

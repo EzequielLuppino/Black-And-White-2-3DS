@@ -36,6 +36,22 @@
 /* From nitro_port.h, which can't be included next to libctru's headers. */
 void NitroPort_Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void NitroPort_GetWifiDns(uint8_t dns[4]);
+uint16_t NitroPort_GetWifiPortShift(void);
+
+/* The port a packet to ip:port really goes to: a server of the player's own
+ * (wfc_port_shift) has its ports under 1024 moved up, at the DNS server's
+ * address */
+static uint16_t real_port(uint32_t ip, uint16_t port)
+{
+    uint8_t dns[4];
+    uint16_t shift = NitroPort_GetWifiPortShift();
+
+    NitroPort_GetWifiDns(dns);
+    if (shift != 0 && port < 1024 && ip == ((uint32_t)dns[0] << 24 | (uint32_t)dns[1] << 16 | (uint32_t)dns[2] << 8 | dns[3])) {
+        return (uint16_t)(port + shift);
+    }
+    return port;
+}
 
 /* --------------------------------------------------------------- frames */
 
@@ -362,7 +378,7 @@ static void udp_out(uint32_t dip, uint16_t cport, uint16_t dport, const uint8_t 
     u->last = osGetTime();
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
-    to.sin_port = htons(dport);
+    to.sin_port = htons(real_port(real, dport));
     to.sin_addr.s_addr = htonl(real);
     sendto(u->sock, data, len, 0, (struct sockaddr *)&to, sizeof(to));
 }
@@ -582,7 +598,7 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
         }
         memset(&to, 0, sizeof(to));
         to.sin_family = AF_INET;
-        to.sin_port = htons(dport);
+        to.sin_port = htons(real_port(dip, dport));
         to.sin_addr.s_addr = htonl(dip);
         if (connect(t->sock, (struct sockaddr *)&to, sizeof(to)) < 0 && errno != EINPROGRESS && errno != EAGAIN &&
             errno != EALREADY) {
@@ -671,7 +687,7 @@ static int tcp_poll(void)
 
             memset(&to, 0, sizeof(to));
             to.sin_family = AF_INET;
-            to.sin_port = htons(t->dport);
+            to.sin_port = htons(real_port(t->dip, t->dport));
             to.sin_addr.s_addr = htonl(t->dip);
             r = connect(t->sock, (struct sockaddr *)&to, sizeof(to));
             e = r < 0 ? errno : 0;

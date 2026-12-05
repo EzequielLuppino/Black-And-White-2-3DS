@@ -12,6 +12,7 @@
 enum {
     NITRO_OPT_FPS_COUNTER,   /* 0 off, 1 on: the frames a second in the upper screen's corner */
     NITRO_OPT_LOWER_MENU,    /* 0 off, 1 on: the lower screen as a menu (in progress) */
+    NITRO_OPT_WFC_PORT_SHIFT, /* added to the ports under 1024 of the DNS server's address (a local server) */
     NITRO_OPT_COUNT
 };
 

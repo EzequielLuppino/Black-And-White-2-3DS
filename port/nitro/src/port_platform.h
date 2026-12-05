@@ -33,6 +33,27 @@ int NitroPortPlatform_StartThread(void (*entry)(void *), void *arg, uint32_t sta
 /* End the calling thread (one started with NitroPortPlatform_StartThread). */
 void NitroPortPlatform_ExitThread(void) __attribute__((noreturn));
 
+#if defined(__3DS__)
+/* Fibers: the 3DS plays the SDK's threads with these, all on the game's own
+ * thread, as only one of them runs at a time (port_thread.c). A 3DS program
+ * has 32 threads at most, and the Wi-Fi stack alone starts more than ten SDK
+ * threads (2026-12-05). A new fiber runs entry(arg) on a stack of its own at
+ * its first switch; entry must never return. */
+#define NITRO_PORT_FIBERS 1
+typedef struct NitroPortFiber NitroPortFiber;
+
+/* The calling thread's own fiber (no stack of its own: the thread's) */
+NitroPortFiber *NitroPortPlatform_ThreadFiber(void);
+/* NULL if there's no memory for its stack */
+NitroPortFiber *NitroPortPlatform_NewFiber(void (*entry)(void *), void *arg, uint32_t stackSize);
+/* Saves the running fiber's registers in from and carries on with to */
+void NitroPortPlatform_SwitchFiber(NitroPortFiber *from, NitroPortFiber *to);
+/* Not the running one */
+void NitroPortPlatform_FreeFiber(NitroPortFiber *fiber);
+/* Its stack's ends (the top is the high address), for the stall detector */
+void NitroPortPlatform_FiberStack(const NitroPortFiber *fiber, uintptr_t *top, uintptr_t *bottom);
+#endif
+
 /* A clock that only goes forward, in nanoseconds since some fixed point. */
 uint64_t NitroPortPlatform_Nanoseconds(void);
 

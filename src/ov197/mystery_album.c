@@ -2103,7 +2103,8 @@ static void MysteryAlbum_LoadIcon(MysteryAlbum *album, MysteryCardRes *res, Heap
     if (MysteryCard_GetKind(&album->card) == MYSTERY_GIFT_KIND_POKEMON) {
         // BUG: this passes the palette's colors where the palette data goes, so it uploads 32 bytes from wherever its
         // seventh and eighth colors point, read as the data's pointer. The colors written to the palette below hide it
-#ifdef BUGFIX
+        // (on the DS: the port's copy faults on that address, so the port takes the fix)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
         ClActSys_ReplacePlttData(res->pokePalette, album->pal, 1);
 #else
         ClActSys_ReplacePlttData(res->pokePalette, album->pal->pRawData, 1);

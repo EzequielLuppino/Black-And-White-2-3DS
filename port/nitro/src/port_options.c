@@ -23,6 +23,10 @@ static const struct {
     [NITRO_OPT_LOWER_MENU] = { "lower_menu", 2, 0,
                                "The lower screen as a menu, the DS's lower screen in a panel beside its buttons "
                                "(being made: the buttons do nothing yet): 0 off, 1 on." },
+    [NITRO_OPT_WFC_PORT_SHIFT] = { "wfc_port_shift", 64512, 0,
+                                   "For a Nintendo WFC server of your own (port/tools/wfc_local): the connections to\n"
+                                   "# wfc_dns's address on ports under 1024 (DNS 53, HTTP 80, HTTPS 443) go to the port plus\n"
+                                   "# this, so the server needs no administrator rights. 0 for a public server such as Kaeru's." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

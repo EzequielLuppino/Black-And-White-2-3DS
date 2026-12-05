@@ -81,7 +81,8 @@ static int GetFieldPokemonActorLUTIndex(TPokeData *data, u16 species, u16 sex, u
 
     // BUG: GetFieldPokemonActorLUTIndex_ returns TPOKE_INDEX_NONE, not a negative index, when no entry fits, so a
     // Pokémon missing from the table reads entry 0xFFFF, past the end of the table, instead of entry 0
-#ifdef BUGFIX
+    // (the port takes the fix: on the 3DS that memory access faults)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
     if (index == TPOKE_INDEX_NONE) {
 #else
     if (index < 0) {

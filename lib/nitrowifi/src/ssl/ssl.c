@@ -299,6 +299,18 @@ static CPSCaInfo *get_rootCA(const CPSSslConnection *ctx, const char *name) {
             i++;
         } while (i < count);
     }
+#if defined(SDK_PORT_3DS)
+    {
+        /* (the port: every connection also trusts the certificate authority
+         * of a Nintendo WFC server of the player's own, wfc-ca.txt) */
+        extern void *NitroPort_WfcCa(void);
+        CPSCaInfo *own = (CPSCaInfo *)NitroPort_WfcCa();
+
+        if (own != NULL && strcmp(own->dn, name) == 0) {
+            return own;
+        }
+    }
+#endif
     return NULL;
 }
 

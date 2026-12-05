@@ -103,7 +103,8 @@ static FieldActor *FindScriptActor(FieldScriptEnv *env, u16 id) {
     } else if (id == SCRIPT_ACTOR_SELF) {
         ScriptWork *work = FieldScriptEnv_GetScriptWork(env);
         // BUG: The script's own actor is never looked up, so the actor returned is garbage
-#ifdef BUGFIX
+        // (the port takes the fix: on the 3DS that memory access faults)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
         actor = ScriptWork_GetParentActor(work);
 #endif
     } else {

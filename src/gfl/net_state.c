@@ -588,7 +588,8 @@ static void NetState_EndDisconnect(NetState *state) {
 
 void NetState_End(void (*callback)(void *work)) {
     // BUG: When the network is not running, this writes through a NULL pointer
-#ifdef BUGFIX
+    // (the port takes the fix: on the 3DS that memory access faults)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
     if (_pNetState != NULL && !_pNetState->ending) {
 #else
     if (_pNetState == NULL || !_pNetState->ending) {

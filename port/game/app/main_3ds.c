@@ -5646,7 +5646,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-ssl)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-local)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */
@@ -5676,14 +5676,21 @@ int main(int argc, char **argv)
     {
         extern void NitroPort_SetNvramPath(const char *path);
         extern void NitroPort_SetWifiDns(const uint8_t dns[4]);
+        extern void NitroPort_SetWifiPortShift(uint16_t shift);
         unsigned a, b, c, d;
 
         NitroPort_SetNvramPath(DATA_DIR "/nvram.bin");
+        {
+            extern void NitroPort_LoadWfcCa(const char *path);
+
+            NitroPort_LoadWfcCa(DATA_DIR "/wfc-ca.txt");
+        }
         if (sscanf(NitroPort_WfcDns(), "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 &&
             d < 256) {
             const uint8_t dns[4] = { (uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d };
 
             NitroPort_SetWifiDns(dns);
+            NitroPort_SetWifiPortShift((uint16_t)NitroPort_Option(NITRO_OPT_WFC_PORT_SHIFT));
         } else {
             NitroPort_Log("[options] wfc_dns %s isn't an address: Kaeru WFC's", NitroPort_WfcDns());
         }

@@ -102,6 +102,88 @@ void NitroPort_GetWifiDns(u8 dns[4])
     memcpy(dns, sDns, 4);
 }
 
+/* The certificate authority of a Nintendo WFC server of the player's own
+ * (port/tools/wfc_local), from a text file: "dn <name as the SSL code puts
+ * it together>", "modulus <hex>", "exponent <hex>" lines. NULL without one. */
+typedef struct {
+    char *dn;
+    int modulus_len;
+    u8 *modulus;
+    int exponent_len;
+    u8 *exponent;
+} WfcCa; /* (CPSCaInfo's layout) */
+
+static WfcCa sCa;
+static char sCaDn[256];
+static u8 sCaModulus[256], sCaExponent[8];
+
+static int hex_bytes(const char *s, u8 *out, int max)
+{
+    int n = 0;
+
+    while (s[0] && s[1] && n < max) {
+        unsigned v;
+
+        if (sscanf(s, "%2x", &v) != 1) {
+            break;
+        }
+        out[n++] = (u8)v;
+        s += 2;
+    }
+    return n;
+}
+
+void NitroPort_LoadWfcCa(const char *path)
+{
+    char line[640];
+    FILE *f = fopen(path, "r");
+
+    if (f == NULL) {
+        return;
+    }
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char *e = line + strlen(line);
+
+        while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) {
+            *--e = '\0';
+        }
+        if (strncmp(line, "dn ", 3) == 0) {
+            snprintf(sCaDn, sizeof(sCaDn), "%.255s", line + 3);
+        } else if (strncmp(line, "modulus ", 8) == 0) {
+            sCa.modulus_len = hex_bytes(line + 8, sCaModulus, sizeof(sCaModulus));
+        } else if (strncmp(line, "exponent ", 9) == 0) {
+            sCa.exponent_len = hex_bytes(line + 9, sCaExponent, sizeof(sCaExponent));
+        }
+    }
+    fclose(f);
+    if (sCaDn[0] == '\0' || sCa.modulus_len < 64 || sCa.exponent_len == 0) {
+        NitroPort_Log("[wfc] %s: no whole certificate authority in it (dn, modulus, exponent)", path);
+        sCa.modulus_len = 0;
+        return;
+    }
+    sCa.dn = sCaDn;
+    sCa.modulus = sCaModulus;
+    sCa.exponent = sCaExponent;
+    NitroPort_Log("[wfc] the certificate authority '%s' (%d-bit) trusted too", sCaDn, sCa.modulus_len * 8);
+}
+
+void *NitroPort_WfcCa(void)
+{
+    return sCa.modulus_len != 0 ? &sCa : NULL;
+}
+
+static u16 sPortShift;
+
+void NitroPort_SetWifiPortShift(u16 shift)
+{
+    sPortShift = shift;
+}
+
+u16 NitroPort_GetWifiPortShift(void)
+{
+    return sPortShift;
+}
+
 /* CRC-16/ARC (the reflected 0xA001, from 0), as MATH_CalcCRC16 with the
  * table DWC makes */
 static u16 crc16(const u8 *data, u32 size)

@@ -1,0 +1,4 @@
+FROM docker.io/library/python:2.7-slim
+RUN pip install --no-cache-dir "twisted==20.3.0"
+WORKDIR /srv
+CMD ["python", "master_server.py"]

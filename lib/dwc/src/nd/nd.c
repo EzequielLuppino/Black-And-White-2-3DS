@@ -481,7 +481,12 @@ static BOOL DWCi_Ndi_getDSdesc(char *gameCode, char *userId) {
         return FALSE;
     }
     DWCi_Ndi_encodeBASE64(userId, digits, 13);
+#if defined(SDK_PORT_3DS)
+    /* (the port: the cartridge header's copy where the port keeps it) */
+    DWCi_Ndi_encodeBASE64(gameCode, (const char *)(HW_ROM_HEADER_BUF + 0xc), 4);
+#else
     DWCi_Ndi_encodeBASE64(gameCode, (const char *)0x2fffe0c, 4);
+#endif
     return TRUE;
 }
 

@@ -52,9 +52,10 @@ $(OUT)/$(1)/%.o: $(ROOT)/lib/$(1)/%.c
 	@$$(CC) $(CFLAGS) -MMD -MP -c $$< -o $$@
 	@id='$$(OVL_ID_$$*.c)'; if [ -n "$$id" ]; then $$(OBJCOPY) --rename-section .data=ovl_data_$$id --rename-section .bss=ovl_bss_$$id $$@; fi
 
-$(OUT)/lib$(1).a: $(patsubst $(ROOT)/lib/$(1)/%.c,$(OUT)/$(1)/%.o,$(SRCS_$(1)))
+$(OUT)/lib$(1).a: $(patsubst $(ROOT)/lib/$(1)/%.c,$(OUT)/$(1)/%.o,$(SRCS_$(1))) dwc_socket_names.txt
 	@rm -f $$@
-	@$$(AR) rcs $$@ $$^
+	@$$(AR) rcs $$@ $$(filter %.o,$$^)
+	@if [ "$(1)" = dwc ]; then $$(OBJCOPY) --redefine-syms=dwc_socket_names.txt $$@; fi
 	@echo "built $$@"
 endef
 

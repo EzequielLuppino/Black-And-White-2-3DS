@@ -1518,7 +1518,8 @@ void MsgBGPrinter_DeleteAllSubMsgWin(FieldMsgBG *sys) {
         if (sys->numberedWins[i] != NULL) {
             // BUG: The slot is cleared before the window is taken from it, so the window is never freed, and what is
             // freed is a window read from address 0
-#ifdef BUGFIX
+            // (the port takes the fix: on the 3DS that memory access faults)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
             win = sys->numberedWins[i];
             sys->numberedWins[i] = NULL;
 #else

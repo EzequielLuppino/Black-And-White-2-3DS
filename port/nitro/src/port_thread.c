@@ -32,6 +32,12 @@
  * register (the port's OSi_PortCpsr: interrupt-disable bit and CPU mode) and
  * the maths coprocessor's operands.
  *
+ * On the 3DS the machine's threads are fibers (port_platform.h): stacks of
+ * their own, switched on the game's 3DS thread, since a 3DS program may have
+ * only 32 threads and the Wi-Fi stack starts more SDK threads than were left.
+ * A switch is then the fiber switch instead of a wake and a wait, and an
+ * SDK thread that ends or is set up again just has its stack freed.
+ *
  * Interrupts: the DS switches threads at the end of an interrupt if the
  * interrupt woke a thread (os_irqHandler.c, OS_IrqHandler_ThreadSwitch).
  * The SDK's C version calls NitroPort_IrqThreadSwitch below, which does the
@@ -67,6 +73,9 @@ typedef struct PortThread {
     uintptr_t machineStackBottom; /* stall detector's stack walk */
     uintptr_t entry;           /* (the function it started at, for the log) */
     uint64_t turnStart;        /* (when it last got the CPU, for the log) */
+#if NITRO_PORT_FIBERS
+    NitroPortFiber *fiber;     /* the fiber that plays it */
+#endif
 } PortThread;
 
 /* (the [slow] lines) The longest turn an SDK thread other than the one
@@ -86,6 +95,18 @@ void NitroPort_ThreadTurnMax(uint64_t *ticks, uint32_t *id, uint32_t *prio, uint
 
 static PortThread sThreads[MAX_THREADS];
 static PortThread *sRunning;   /* the machine thread running game code */
+#if NITRO_PORT_FIBERS
+/* A fiber that ended, freed by the next one to run (not on its own stack) */
+static NitroPortFiber *sDeadFiber;
+
+static void FreeDeadFiber(void)
+{
+    if (sDeadFiber != NULL) {
+        NitroPortPlatform_FreeFiber(sDeadFiber);
+        sDeadFiber = NULL;
+    }
+}
+#endif
 
 /* A slot's state is the one thing a machine thread that isn't running game
  * code may change (an abandoned one freeing its slot on the way out), so
@@ -163,6 +184,9 @@ static PortThread *Running(void)
         sRunning->adopted = TRUE;
         sRunning->machineStackTop = sAdoptedStackTop;
         sRunning->machineStackBottom = sAdoptedStackBottom;
+#if NITRO_PORT_FIBERS
+        sRunning->fiber = NitroPortPlatform_ThreadFiber();
+#endif
         SetState(sRunning, SLOT_RUNNING);
     }
     return sRunning;
@@ -219,6 +243,11 @@ static void ThreadMain(void *arg)
 {
     PortThread *self = arg;
 
+#if NITRO_PORT_FIBERS
+    /* (a fiber runs only when switched to, as the running thread) */
+    FreeDeadFiber();
+    RunFresh(self);
+#endif
     NitroPortPlatform_Wait(self->wake);
     if (GetState(self) == SLOT_ABANDONED) {
         SetState(self, SLOT_FREE);
@@ -259,6 +288,21 @@ static void HandOver(PortThread *self, PortThread *next)
         }
     }
 
+#if NITRO_PORT_FIBERS
+    if (ending) {
+        /* OS_ExitThread: this SDK thread is gone; its fiber is freed by the
+         * next one to run */
+        self->context = NULL;
+        sDeadFiber = self->fiber;
+        self->fiber = NULL;
+        SetState(self, SLOT_FREE);
+        NitroPortPlatform_SwitchFiber(sDeadFiber, next->fiber);
+        Fatal("an ended fiber came back");
+    }
+    SetState(self, SLOT_SUSPENDED);
+    NitroPortPlatform_SwitchFiber(self->fiber, next->fiber);
+    FreeDeadFiber();
+#else
     if (ending) {
         /* OS_ExitThread: this SDK thread is gone; so is its machine thread. */
         self->context = NULL;
@@ -277,6 +321,7 @@ static void HandOver(PortThread *self, PortThread *next)
         SetState(self, SLOT_FREE);
         NitroPortPlatform_ExitThread();
     }
+#endif
     SetState(self, SLOT_RUNNING);
     self->turnStart = NitroPortPlatform_Ticks();
     OSi_PortCpsr = self->cpsr;
@@ -297,17 +342,34 @@ static void SwitchTo(OSContext *context)
         }
         next = FindByContext(context);
         if (next != NULL) {
+#if NITRO_PORT_FIBERS
+            /* Its old fiber waits somewhere it must never return to: gone */
+            NitroPortPlatform_FreeFiber(next->fiber);
+            next->fiber = NULL;
+            next->context = NULL;
+            SetState(next, SLOT_FREE);
+#else
             /* Its old machine thread is waiting somewhere it must never
              * return to: wake it only to end. */
             SetState(next, SLOT_ABANDONED);
             NitroPortPlatform_Post(next->wake);
+#endif
         }
         next = NewSlot();
         next->context = context;
         SetState(next, SLOT_STARTING);
+#if NITRO_PORT_FIBERS
+        next->fiber = NitroPortPlatform_NewFiber(ThreadMain, next, StackSize(context));
+        if (next->fiber == NULL) {
+            SetState(next, SLOT_FREE);
+            Fatal("no memory for a thread's stack");
+        }
+        NitroPortPlatform_FiberStack(next->fiber, &next->machineStackTop, &next->machineStackBottom);
+#else
         if (!NitroPortPlatform_StartThread(ThreadMain, next, StackSize(context))) {
             Fatal("couldn't start a thread");
         }
+#endif
     } else {
         next = FindByContext(context);
         if (next == NULL || GetState(next) != SLOT_SUSPENDED) {

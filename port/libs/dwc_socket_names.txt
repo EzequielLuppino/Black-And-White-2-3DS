@@ -1,0 +1,14 @@
+# DWC's BSD-style socket calls (gsPlatformSocket.c), renamed in libdwc.a: the 3DS's own BSD sockets
+# (libctru) have the same names, and the link took theirs, so GameSpy's sockets went past NitroWiFi.
+socket DWCi_socket
+closesocket DWCi_closesocket
+shutdown DWCi_shutdown
+bind DWCi_bind
+connect DWCi_connect
+recv DWCi_recv
+recvfrom DWCi_recvfrom
+send DWCi_send
+sendto DWCi_sendto
+setsockopt DWCi_setsockopt
+getsockname DWCi_getsockname
+inet_addr DWCi_inet_addr

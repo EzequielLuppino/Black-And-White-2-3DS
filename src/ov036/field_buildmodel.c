@@ -627,7 +627,8 @@ void FieldPropAnmController_Dynamic_Update(FieldPropSystem *system, FieldPropRes
         case FIELD_PROP_ANM_STATE_PLAY_INV:
             if (!GFL_G3DActorStepAnmFrame(instance->actor, i, -step)) {
                 // BUG: The frame setter dereferences its frame pointer.
-#ifdef BUGFIX
+                // (the port takes the fix: on the 3DS that memory access faults)
+#if defined(BUGFIX) || defined(SDK_PORT_3DS)
                 fx32 frame = 0;
                 GFL_G3DActorSetAnmFrame(instance->actor, i, &frame);
 #else
