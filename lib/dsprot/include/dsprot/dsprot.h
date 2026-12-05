@@ -1,0 +1,90 @@
+#ifndef POKEBW2_DSPROT_DSPROT_H
+#define POKEBW2_DSPROT_DSPROT_H
+
+#include "types.h"
+#include "gfl/overlay.h"
+#include "nitro/hw.h"
+
+// DS Protect's anti-piracy checks run from overlay 337
+#define OVERLAY_DSPROT OVERLAY_ID(337)
+
+#define DSPROT_CHECKSUM 0x9f75a8d6
+
+typedef void *(*DSProtCallback)(void *arg0, void *arg1);
+
+extern u32 DSProt_NopIndex;
+extern DSProtCallback DSProt_Callbacks[2];
+
+// Calls a DS Protect function after verifying its code. If the checksum does not match, `tamper` is called instead.
+// `nop` and `tamper` are put in DSProt_Callbacks in a random order, picked with the VBlank counter, and
+// DSProt_NopIndex says where `nop` went.
+#if defined(SDK_PORT_3DS)
+// The port rebuilds the DS Protect entry points as C, so their machine code
+// cannot hold the words that the check sums: the check counts as passed,
+// and the entry points then run the game's normal callback.
+#define DSPROT_CHECKSUM_MATCHES(checksum) TRUE
+#else
+#define DSPROT_CHECKSUM_MATCHES(checksum) ((checksum) == DSPROT_CHECKSUM)
+#endif
+
+#if defined(SDK_PORT_3DS)
+// The port rebuilds the DS Protect entry points as C, so their machine code
+// cannot hold the original words that the check sums: the call the game means
+// to make, its normal callback, is made directly.
+#define DSPROT_CHECKED_CALL(func, nop, tamper, arg0, arg1) nop(arg0, arg1)
+#define DSPROT_CHECKED_RUN(ret, func, tamper, callback, arg0, arg1) ret = callback(arg0, arg1)
+#else
+#define DSPROT_CHECKED_CALL(func, nop, tamper, arg0, arg1)                                                             \
+    {                                                                                                                  \
+        u32 index = *(u32 *)HW_VBLANK_COUNT_BUF & 1;                                                                   \
+        u32 tamperIndex;                                                                                               \
+        u32 i;                                                                                                         \
+        u32 checksum;                                                                                                  \
+        u32 *code;                                                                                                     \
+        DSProt_NopIndex = index;                                                                                       \
+        tamperIndex = index ^ 1;                                                                                       \
+        DSProt_Callbacks[index] = nop;                                                                                 \
+        DSProt_Callbacks[tamperIndex] = tamper;                                                                        \
+        code = (u32 *)func;                                                                                            \
+        for (i = 0x25, checksum = 0; i != 0; i--) {                                                                    \
+            checksum ^= (*code >> i) | (*code << (32 - i));                                                            \
+            code++;                                                                                                    \
+        }                                                                                                              \
+        if (checksum == DSPROT_CHECKSUM) {                                                                             \
+            func(arg0, arg1);                                                                                          \
+        } else {                                                                                                       \
+            DSProt_Callbacks[tamperIndex](arg0, arg1);                                                                 \
+        }                                                                                                              \
+    }
+
+// Calls callback(arg0, arg1) through the DS Protect function func, which returns what the callback returns, after
+// verifying func's code. If the checksum does not match, tamper(NULL, NULL) is called instead
+#define DSPROT_CHECKED_RUN(ret, func, tamper, callback, arg0, arg1)                                                    \
+    {                                                                                                                  \
+        u32 i;                                                                                                         \
+        u32 checksum;                                                                                                  \
+        u32 *code = (u32 *)func;                                                                                       \
+        for (i = 0x25, checksum = 0; i != 0; i--) {                                                                    \
+            checksum ^= (*code >> i) | (*code << (32 - i));                                                            \
+            code++;                                                                                                    \
+        }                                                                                                              \
+        if (checksum == DSPROT_CHECKSUM) {                                                                             \
+            ret = func(callback, arg0, arg1);                                                                          \
+        } else {                                                                                                       \
+            ret = tamper(NULL, NULL);                                                                                  \
+        }                                                                                                              \
+    }
+#endif
+
+void *DSProt_CallRunChecks1(void *arg0, void *arg1);
+void *DSProt_CallRunChecks2(void *arg0, void *arg1);
+void *DSProt_CallRunChecks3(void *arg0, void *arg1);
+void *DSProt_CallRunChecks4(void *arg0, void *arg1);
+void DSProt_Init(void);
+
+// Overlay 165's copy of DS Protect. DSProt_CallRunChecks calls callback(arg0, arg1) after its check and returns what
+// it returns, and DSProt_CallCrash is what the party list calls when the check's own code was changed
+void *DSProt_CallCrash(void *arg0, void *arg1);
+void *DSProt_CallRunChecks(DSProtCallback callback, void *arg0, void *arg1);
+
+#endif // POKEBW2_DSPROT_DSPROT_H

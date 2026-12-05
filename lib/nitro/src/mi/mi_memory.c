@@ -1,0 +1,1086 @@
+// NitroSDK's mi_memory.c: the CPU copies, fills and compare of the MI library. The SDK wrote them all in assembly
+// (MI_Zero36B, the last, in Thumb), so each is an MWCC asm function. The names are the SDK's, and mi.h gives swan's.
+#include "nitro/mi.h"
+
+#if defined(SDK_PORT_3DS)
+#include "nitro/gx.h"
+#include "nitro_port_gx3d.h"
+
+// The port's VRAM is ordinary memory, so a byte write lands where the DS's would not, and every routine below is a
+// plain loop over the unit the SDK's assembly moves
+
+// A DS VRAM address written as a number (the field's building fade-in clears 0x6800000, the LCDC view of bank A, with
+// MIi_CpuClearFast) into the port's block for that view (port_memory.c); any other address is left as it is. On the
+// port that address is no memory at all, and the clear crashed the game on entering a house
+extern unsigned char NitroPort_BgVram[], NitroPort_DbBgVram[], NitroPort_ObjVram[], NitroPort_DbObjVram[];
+extern unsigned char NitroPort_LcdcVram[];
+
+static void *MIi_PortAddress(const void *pointer) {
+    uptr address = (uptr)pointer;
+
+    if (address >= 0x06000000 && address < 0x06080000) {
+        return NitroPort_BgVram + (address - 0x06000000);
+    }
+    if (address >= 0x06200000 && address < 0x06220000) {
+        return NitroPort_DbBgVram + (address - 0x06200000);
+    }
+    if (address >= 0x06400000 && address < 0x06440000) {
+        return NitroPort_ObjVram + (address - 0x06400000);
+    }
+    if (address >= 0x06600000 && address < 0x06620000) {
+        return NitroPort_DbObjVram + (address - 0x06600000);
+    }
+    if (address >= 0x06800000 && address < 0x068a4000) {
+        // Only a bank the LCDC view has (VRAMCNT enabled, MST 0) is there: on the DS a write to any other is lost
+        // (the building fade-in clears bank A's slot while only bank D is mapped there), and the port's LCDC block
+        // holds the textures the 3D reads, which a clear would wipe
+        static const u32 bankStart[10] = {0x00000, 0x20000, 0x40000, 0x60000, 0x80000,
+                                          0x90000, 0x94000, 0x98000, 0xa0000, 0xa4000};
+        static unsigned char lost[0xa4000];   // (a write as large as the whole view)
+        extern unsigned char NitroPort_IoReg[];
+        u32 offset = address - 0x06800000;
+        u32 bank = 0;
+        u8 cnt;
+
+        while (offset >= bankStart[bank + 1]) {
+            bank++;
+        }
+        cnt = NitroPort_IoReg[0x240 + bank + (bank >= 7 ? 1 : 0)];
+        if ((cnt & 0x80) && (cnt & 7) == 0) {
+            return NitroPort_LcdcVram + offset;
+        }
+        return lost;
+    }
+    return (void *)pointer;
+}
+
+void MIi_CpuClear16(u16 value, void *dest, u32 size) {
+    dest = MIi_PortAddress(dest);
+    u16 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 2) {
+        *d++ = value;
+    }
+}
+
+void MIi_CpuCopy16(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u16 *s = src;
+    u16 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 2) {
+        *d++ = *s++;
+    }
+}
+
+void MIi_CpuClear32(u32 value, void *dest, u32 size) {
+    dest = MIi_PortAddress(dest);
+    u32 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 4) {
+        *d++ = value;
+    }
+}
+
+void MIi_CpuCopy32(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u32 *s = src;
+    u32 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 4) {
+        *d++ = *s++;
+    }
+}
+
+// Sends size bytes, a word at a time, to one address. The geometry FIFO and the command ports take each word as a
+// command, so the port writes them in order rather than keeping the last one
+void MIi_CpuSend32(const void *src, volatile void *dest, u32 size) {
+    const u32 *s = src;
+    uptr address = (uptr)dest;
+    uptr fifo = (uptr)&reg_G3X_GXFIFO;
+    uptr command = (uptr)&reg_G3_MTX_MODE;
+    u32 i;
+
+    if (address >= fifo && address < fifo + 0x40) {
+        NitroPort_GxFifoWords(s, size / 4);
+    } else if (address >= command && address < command + 0x1c0 && (address & 3) == 0) {
+        for (i = 0; i < size; i += 4) {
+            NitroPort_GxDirectWrite(0x10 + (int)((address - command) / 4), *s++);
+        }
+    } else {
+        volatile u32 *d = dest;
+
+        for (i = 0; i < size; i += 4) {
+            *d = *s++;
+        }
+    }
+}
+
+void MIi_CpuClearFast(u32 value, void *dest, u32 size) {
+    dest = MIi_PortAddress(dest);
+    u32 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 4) {
+        *d++ = value;
+    }
+}
+
+void MIi_CpuCopyFast(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u32 *s = src;
+    u32 *d = dest;
+    u32 i;
+
+    for (i = 0; i < size; i += 4) {
+        *d++ = *s++;
+    }
+}
+
+// Copies a fixed block of words, loading all of it before storing any, as the SDK's assembly does
+static void MIi_CopyWords(const void *src, void *dest, u32 words) {
+    const u32 *s = src;
+    u32 *d = dest;
+    u32 block[16];
+    u32 i;
+
+    for (i = 0; i < words; i++) {
+        block[i] = s[i];
+    }
+    // Into the geometry FIFO or a command port (G3_MultMtx33 and G3_MultTransMtx33 copy their 3x3 there): the words go
+    // to the geometry engine, as MIi_CpuSend32's do, rather than into the port's register memory, where the engine
+    // never saw them and the command's other parameters swallowed the commands after it
+    if ((uptr)dest >= (uptr)&reg_G3X_GXFIFO && (uptr)dest < (uptr)&reg_G3X_GXFIFO + 0x40) {
+        NitroPort_GxFifoWords((const uint32_t *)block, words);
+        return;
+    }
+    if ((uptr)dest >= (uptr)&reg_G3_MTX_MODE && (uptr)dest < (uptr)&reg_G3_MTX_MODE + 0x1c0 && ((uptr)dest & 3) == 0) {
+        for (i = 0; i < words; i++) {
+            NitroPort_GxDirectWrite(0x10 + (int)(((uptr)dest - (uptr)&reg_G3_MTX_MODE) / 4), block[i]);
+        }
+        return;
+    }
+    for (i = 0; i < words; i++) {
+        d[i] = block[i];
+    }
+}
+
+void MI_Copy32B(const void *src, void *dest) {
+    MIi_CopyWords(src, dest, 8);
+}
+
+void MI_Copy36B(const void *src, void *dest) {
+    MIi_CopyWords(src, dest, 9);
+}
+
+void MI_Copy48B(const void *src, void *dest) {
+    MIi_CopyWords(src, dest, 12);
+}
+
+void MI_Copy64B(const void *src, void *dest) {
+    MIi_CopyWords(src, dest, 16);
+}
+
+void MI_CpuFill8(void *dest, u8 value, u32 size) {
+    dest = MIi_PortAddress(dest);
+    u8 *d = dest;
+
+    while (size--) {
+        *d++ = value;
+    }
+}
+
+// Fills size bytes with the low byte of value, as the SDK's assembly replicates it
+void MI_CpuFill(void *dest, u32 value, u32 size) {
+    dest = MIi_PortAddress(dest);
+    u8 *d = dest;
+    u8 byte = (u8)value;
+
+    while (size--) {
+        *d++ = byte;
+    }
+}
+
+void MI_CpuCopy8(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u8 *s = src;
+    u8 *d = dest;
+
+    while (size--) {
+        *d++ = *s++;
+    }
+}
+
+int MI_CpuComp8(const void *a, const void *b, u32 size) {
+    const u8 *pa = a;
+    const u8 *pb = b;
+
+    while (size--) {
+        if (*pa != *pb) {
+            return (int)*pa - (int)*pb;
+        }
+        pa++;
+        pb++;
+    }
+    return 0;
+}
+
+void MI_CpuCopy(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u8 *s = src;
+    u8 *d = dest;
+
+    while (size--) {
+        *d++ = *s++;
+    }
+}
+
+// Copies size bytes, even when the ranges overlap: forwards where the destination is below the source, backwards
+// otherwise
+void MI_CpuMove(const void *src, void *dest, u32 size) {
+    src = MIi_PortAddress(src);
+    dest = MIi_PortAddress(dest);
+    const u8 *s = src;
+    u8 *d = dest;
+
+    if (d < s) {
+        while (size--) {
+            *d++ = *s++;
+        }
+    } else {
+        s += size;
+        d += size;
+        while (size--) {
+            *--d = *--s;
+        }
+    }
+}
+
+void MI_Zero36B(void *dest) {
+    MIi_CpuClear32(0, dest, 36);
+}
+#else
+// clang-format off
+#pragma thumb off
+
+// Fills size bytes with a halfword at a time
+asm void MIi_CpuClear16(u16 value, void *dest, u32 size) {
+    mov r3, #0
+@loop:
+    cmp r3, r2
+    strlth r0, [r1, r3]
+    addlt r3, r3, #2
+    blt @loop
+    bx lr
+}
+
+// Copies size bytes a halfword at a time
+asm void MIi_CpuCopy16(const void *src, void *dest, u32 size) {
+    mov r12, #0
+@loop:
+    cmp r12, r2
+    ldrlth r3, [r0, r12]
+    strlth r3, [r1, r12]
+    addlt r12, r12, #2
+    blt @loop
+    bx lr
+}
+
+// Fills size bytes with a word at a time
+asm void MIi_CpuClear32(u32 value, void *dest, u32 size) {
+    add r12, r1, r2
+@loop:
+    cmp r1, r12
+    stmltia r1!, {r0}
+    blt @loop
+    bx lr
+}
+
+// Copies size bytes a word at a time
+asm void MIi_CpuCopy32(const void *src, void *dest, u32 size) {
+    add r12, r1, r2
+@loop:
+    cmp r1, r12
+    ldmltia r0!, {r2}
+    stmltia r1!, {r2}
+    blt @loop
+    bx lr
+}
+
+// Sends size bytes, a word at a time, to one address, such as a FIFO port
+asm void MIi_CpuSend32(const void *src, volatile void *dest, u32 size) {
+    add r12, r0, r2
+@loop:
+    cmp r0, r12
+    ldmltia r0!, {r2}
+    strlt r2, [r1]
+    blt @loop
+    bx lr
+}
+
+// Fills size bytes, a multiple of 4, with a word, 32 bytes at a time while it can
+asm void MIi_CpuClearFast(u32 value, void *dest, u32 size) {
+    stmdb sp!, {r4, r5, r6, r7, r8, r9}
+    add r9, r1, r2
+    mov r12, r2, lsr #5
+    add r12, r1, r12, lsl #5
+    mov r2, r0
+    mov r3, r2
+    mov r4, r2
+    mov r5, r2
+    mov r6, r2
+    mov r7, r2
+    mov r8, r2
+@block_loop:
+    cmp r1, r12
+    stmltia r1!, {r0, r2, r3, r4, r5, r6, r7, r8}
+    blt @block_loop
+@word_loop:
+    cmp r1, r9
+    stmltia r1!, {r0}
+    blt @word_loop
+    ldmia sp!, {r4, r5, r6, r7, r8, r9}
+    bx lr
+}
+
+// Copies size bytes, a multiple of 4, 32 bytes at a time while it can
+asm void MIi_CpuCopyFast(const void *src, void *dest, u32 size) {
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10}
+    add r10, r1, r2
+    mov r12, r2, lsr #5
+    add r12, r1, r12, lsl #5
+@block_loop:
+    cmp r1, r12
+    ldmltia r0!, {r2, r3, r4, r5, r6, r7, r8, r9}
+    stmltia r1!, {r2, r3, r4, r5, r6, r7, r8, r9}
+    blt @block_loop
+@word_loop:
+    cmp r1, r10
+    ldmltia r0!, {r2}
+    stmltia r1!, {r2}
+    blt @word_loop
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10}
+    bx lr
+}
+
+// MI_Copy32B (swan's gfxUploadFogTable): copies 32 bytes, as big as the fog table
+asm void MI_Copy32B(const void *src, void *dest) {
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3}
+    stmia r1!, {r2, r3}
+    bx lr
+}
+
+// MI_Copy36B: copies 36 bytes, a 3x3 matrix
+asm void MI_Copy36B(const void *src, void *dest) {
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    bx lr
+}
+
+// MI_Copy48B: copies 48 bytes, a 4x3 matrix
+asm void MI_Copy48B(const void *src, void *dest) {
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    bx lr
+}
+
+// MI_Copy64B: copies 64 bytes, a 4x4 matrix
+asm void MI_Copy64B(const void *src, void *dest) {
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0!, {r2, r3, r12}
+    stmia r1!, {r2, r3, r12}
+    ldmia r0, {r0, r2, r3, r12}
+    stmia r1!, {r0, r2, r3, r12}
+    bx lr
+}
+
+// MI_CpuFill8: fills size bytes with a byte, writing halfwords and words only: the ARM9 can't write a byte to
+// VRAM, so an odd start or end is a halfword that keeps the byte next to it
+asm void MI_CpuFill8(void *dest, u8 value, u32 size) {
+    cmp r2, #0
+    bxeq lr
+    tst r0, #1
+    beq @halfwords
+    ldrh r12, [r0, #-1]
+    and r12, r12, #0xff
+    orr r3, r12, r1, lsl #8
+    strh r3, [r0, #-1]
+    add r0, r0, #1
+    subs r2, r2, #1
+    bxeq lr
+@halfwords:
+    cmp r2, #2
+    blo @tail_byte
+    orr r1, r1, r1, lsl #8
+    tst r0, #2
+    beq @words
+    strh r1, [r0], #2
+    subs r2, r2, #2
+    bxeq lr
+@words:
+    orr r1, r1, r1, lsl #16
+    bics r3, r2, #3
+    beq @tail_halfword
+    sub r2, r2, r3
+    add r12, r3, r0
+@word_loop:
+    str r1, [r0], #4
+    cmp r0, r12
+    blo @word_loop
+@tail_halfword:
+    tst r2, #2
+    strneh r1, [r0], #2
+@tail_byte:
+    tst r2, #1
+    bxeq lr
+    ldrh r3, [r0]
+    and r3, r3, #0xff00
+    and r1, r1, #0xff
+    orr r1, r1, r3
+    strh r1, [r0]
+    bx lr
+}
+
+// MI_CpuFill: fills size bytes with a byte. Up to 8 bytes are an unrolled run that a computed jump enters; more are
+// bytes up to a word boundary, then words, in blocks of 32 bytes where it can
+asm void MI_CpuFill(void *dest, u32 value, u32 size) {
+    cmp r2, #0
+    bxeq lr
+    cmp r2, #8
+    bgt @large
+    rsb r3, r2, #8
+    add pc, pc, r3, lsl #2
+    mov r0, r0
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    strb r1, [r0], #1
+    bx lr
+@large:
+    orr r1, r1, r1, lsl #8
+    orr r1, r1, r1, lsl #16
+    tst r0, #1
+    subne r2, r2, #1
+    strneb r1, [r0], #1
+    tst r0, #2
+    subne r2, r2, #2
+    strneh r1, [r0], #2
+    tst r0, #4
+    subne r2, r2, #4
+    strne r1, [r0], #4
+    cmp r2, #0x20
+    blt @words
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10}
+    mov r4, r1
+    mov r5, r1
+    mov r6, r1
+    mov r7, r1
+    mov r8, r1
+    mov r9, r1
+    mov r10, r1
+    subs r2, r2, #0x20
+@block_loop:
+    stmgeia r0!, {r1, r4, r5, r6, r7, r8, r9, r10}
+    subges r2, r2, #0x20
+    bge @block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10}
+@words:
+    cmp r2, #4
+    blt @bytes
+    subs r2, r2, #4
+@word_loop:
+    strge r1, [r0], #4
+    subs r2, r2, #4
+    bge @word_loop
+    add r2, r2, #4
+@bytes:
+    subs r2, r2, #1
+    strgeb r1, [r0], #1
+    subges r2, r2, #1
+    strgeb r1, [r0], #1
+    subges r2, r2, #1
+    strgeb r1, [r0], #1
+    bx lr
+}
+
+// MI_CpuCopy8: copies size bytes, writing halfwords and words only (see MI_CpuFill8), whatever the alignment of the two
+// sides
+asm void MI_CpuCopy8(const void *src, void *dest, u32 size) {
+    cmp r2, #0
+    bxeq lr
+    tst r1, #1
+    beq @dest_even
+    ldrh r12, [r1, #-1]
+    and r12, r12, #0xff
+    tst r0, #1
+    ldrneh r3, [r0, #-1]
+    movne r3, r3, lsr #8
+    ldreqh r3, [r0]
+    orr r3, r12, r3, lsl #8
+    strh r3, [r1, #-1]
+    add r0, r0, #1
+    add r1, r1, #1
+    subs r2, r2, #1
+    bxeq lr
+@dest_even:
+    eor r12, r1, r0
+    tst r12, #1
+    beq @same_parity
+    bic r0, r0, #1
+    ldrh r12, [r0], #2
+    mov r3, r12, lsr #8
+    subs r2, r2, #2
+    blo @shift_tail
+@shift_loop:
+    ldrh r12, [r0], #2
+    orr r12, r3, r12, lsl #8
+    strh r12, [r1], #2
+    mov r3, r12, lsr #0x10
+    subs r2, r2, #2
+    bhs @shift_loop
+@shift_tail:
+    tst r2, #1
+    bxeq lr
+    ldrh r12, [r1]
+    and r12, r12, #0xff00
+    orr r12, r12, r3
+    strh r12, [r1]
+    bx lr
+@same_parity:
+    tst r12, #2
+    beq @same_word_offset
+    bics r3, r2, #1
+    beq @tail_byte
+    sub r2, r2, r3
+    add r12, r3, r1
+@halfword_loop:
+    ldrh r3, [r0], #2
+    strh r3, [r1], #2
+    cmp r1, r12
+    blo @halfword_loop
+    b @tail_byte
+@same_word_offset:
+    cmp r2, #2
+    blo @tail_byte
+    tst r1, #2
+    beq @words
+    ldrh r3, [r0], #2
+    strh r3, [r1], #2
+    subs r2, r2, #2
+    bxeq lr
+@words:
+    bics r3, r2, #3
+    beq @tail_halfword
+    sub r2, r2, r3
+    add r12, r3, r1
+@word_loop:
+    ldr r3, [r0], #4
+    str r3, [r1], #4
+    cmp r1, r12
+    blo @word_loop
+@tail_halfword:
+    tst r2, #2
+    ldrneh r3, [r0], #2
+    strneh r3, [r1], #2
+@tail_byte:
+    tst r2, #1
+    bxeq lr
+    ldrh r2, [r1]
+    ldrh r0, [r0]
+    and r2, r2, #0xff00
+    and r0, r0, #0xff
+    orr r0, r2, r0
+    strh r0, [r1]
+    bx lr
+}
+
+// Compares size bytes, returning the difference of the first that differ, or 0
+asm int MI_CpuComp8(const void *a, const void *b, u32 size) {
+    add r12, r0, r2
+    cmp r0, r12
+    bhs @equal
+@loop:
+    ldrb r3, [r0], #1
+    ldrb r2, [r1], #1
+    subs r2, r3, r2
+    movne r0, r2
+    bxne lr
+    cmp r0, r12
+    blo @loop
+@equal:
+    mov r0, #0
+    bx lr
+}
+
+// MI_CpuCopy: copies size bytes forwards by words, whatever the alignment of the two sides. Up to 8 bytes are an
+// unrolled run that a computed jump enters. Otherwise the source is brought to a word with bytes, and the destination's
+// offset in its word chooses one of four loops: 32 bytes at a time, then 4, with the words shifted to fit
+asm void MI_CpuCopy(const void *src, void *dest, u32 size) {
+    cmp r2, #8
+    bgt @large
+    rsb r3, r2, #8
+    add pc, pc, r3, lsl #3
+    mov r0, r0
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    ldrb r3, [r0], #1
+    strb r3, [r1], #1
+    bx lr
+@large:
+    tst r0, #1
+    subne r2, r2, #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    tst r0, #2
+    subne r2, r2, #2
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    and r3, r1, #3
+    bic r1, r1, #3
+    cmp r3, #0
+    beq @dest_offset_0
+    cmp r3, #1
+    beq @dest_offset_1
+    cmp r3, #2
+    beq @dest_offset_2
+    b @dest_offset_3
+@dest_offset_0:
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@dest_offset_0_block_loop:
+    ldmgeia r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    stmgeia r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @dest_offset_0_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@dest_offset_0_word_loop:
+    ldrge r3, [r0], #4
+    strge r3, [r1], #4
+    subges r2, r2, #4
+    bge @dest_offset_0_word_loop
+    add r2, r2, #4
+    b @tail
+@dest_offset_1:
+    ldr r12, [r1]
+    mov r12, r12, lsl #0x18
+    mov r12, r12, lsr #0x18
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@dest_offset_1_block_loop:
+    ldmgeia r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, r4, lsr #0x18
+    orrge r4, r12, r4, lsl #8
+    movge r12, r5, lsr #0x18
+    orrge r5, r3, r5, lsl #8
+    movge r3, r6, lsr #0x18
+    orrge r6, r12, r6, lsl #8
+    movge r12, r7, lsr #0x18
+    orrge r7, r3, r7, lsl #8
+    movge r3, r8, lsr #0x18
+    orrge r8, r12, r8, lsl #8
+    movge r12, r9, lsr #0x18
+    orrge r9, r3, r9, lsl #8
+    movge r3, r10, lsr #0x18
+    orrge r10, r12, r10, lsl #8
+    movge r12, lr, lsr #0x18
+    orrge lr, r3, lr, lsl #8
+    stmgeia r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @dest_offset_1_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@dest_offset_1_word_loop:
+    ldrge r3, [r0], #4
+    orrge r12, r12, r3, lsl #8
+    strge r12, [r1], #4
+    movge r12, r3, lsr #0x18
+    subges r2, r2, #4
+    bge @dest_offset_1_word_loop
+    add r2, r2, #4
+    sub r0, r0, #1
+    add r2, r2, #1
+    b @tail
+@dest_offset_2:
+    ldr r12, [r1]
+    mov r12, r12, lsl #0x10
+    mov r12, r12, lsr #0x10
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@dest_offset_2_block_loop:
+    ldmgeia r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, r4, lsr #0x10
+    orrge r4, r12, r4, lsl #16
+    movge r12, r5, lsr #0x10
+    orrge r5, r3, r5, lsl #16
+    movge r3, r6, lsr #0x10
+    orrge r6, r12, r6, lsl #16
+    movge r12, r7, lsr #0x10
+    orrge r7, r3, r7, lsl #16
+    movge r3, r8, lsr #0x10
+    orrge r8, r12, r8, lsl #16
+    movge r12, r9, lsr #0x10
+    orrge r9, r3, r9, lsl #16
+    movge r3, r10, lsr #0x10
+    orrge r10, r12, r10, lsl #16
+    movge r12, lr, lsr #0x10
+    orrge lr, r3, lr, lsl #16
+    stmgeia r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @dest_offset_2_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@dest_offset_2_word_loop:
+    ldrge r3, [r0], #4
+    orrge r12, r12, r3, lsl #16
+    strge r12, [r1], #4
+    movge r12, r3, lsr #0x10
+    subges r2, r2, #4
+    bge @dest_offset_2_word_loop
+    add r2, r2, #4
+    sub r0, r0, #2
+    add r2, r2, #2
+    b @tail
+@dest_offset_3:
+    ldr r12, [r1]
+    mov r12, r12, lsl #8
+    mov r12, r12, lsr #8
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@dest_offset_3_block_loop:
+    ldmgeia r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, r4, lsr #8
+    orrge r4, r12, r4, lsl #24
+    movge r12, r5, lsr #8
+    orrge r5, r3, r5, lsl #24
+    movge r3, r6, lsr #8
+    orrge r6, r12, r6, lsl #24
+    movge r12, r7, lsr #8
+    orrge r7, r3, r7, lsl #24
+    movge r3, r8, lsr #8
+    orrge r8, r12, r8, lsl #24
+    movge r12, r9, lsr #8
+    orrge r9, r3, r9, lsl #24
+    movge r3, r10, lsr #8
+    orrge r10, r12, r10, lsl #24
+    movge r12, lr, lsr #8
+    orrge lr, r3, lr, lsl #24
+    stmgeia r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @dest_offset_3_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@dest_offset_3_word_loop:
+    ldrge r3, [r0], #4
+    orrge r12, r12, r3, lsl #24
+    strge r12, [r1], #4
+    movge r12, r3, lsr #8
+    subges r2, r2, #4
+    bge @dest_offset_3_word_loop
+    add r2, r2, #4
+    sub r0, r0, #3
+    add r2, r2, #3
+    b @tail
+@tail:
+    tst r2, #4
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    tst r2, #2
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    tst r2, #1
+    ldrneb r3, [r0], #1
+    strneb r3, [r1], #1
+    bx lr
+}
+
+// MI_CpuMove: copies size bytes, even when the ranges overlap. Where the destination is below the source it is
+// MI_CpuCopy; otherwise it copies backwards from the ends, in the same four ways
+asm void MI_CpuMove(const void *src, void *dest, u32 size) {
+    cmp r2, #0
+    subnes r3, r0, r1
+    bxeq lr
+    bgt MI_CpuCopy ; EXTERNAL
+    add r1, r1, r2
+    add r0, r0, r2
+    cmp r2, #8
+    bgt @large
+    rsb r3, r2, #8
+    add pc, pc, r3, lsl #3
+    mov r0, r0
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    ldrb r3, [r0, #-1]!
+    strb r3, [r1, #-1]!
+    bx lr
+@large:
+    tst r0, #2
+    subne r2, r2, #2
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    tst r0, #1
+    subne r2, r2, #1
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    and r3, r1, #3
+    bic r1, r1, #3
+    cmp r3, #0
+    beq @end_offset_0
+    cmp r3, #1
+    beq @end_offset_1
+    cmp r3, #2
+    beq @end_offset_2
+    b @end_offset_3
+@end_offset_0:
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@end_offset_0_block_loop:
+    ldmgedb r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    stmgedb r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @end_offset_0_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@end_offset_0_word_loop:
+    ldrge r3, [r0, #-4]!
+    strge r3, [r1, #-4]!
+    subges r2, r2, #4
+    bge @end_offset_0_word_loop
+    add r2, r2, #4
+    b @tail
+@end_offset_1:
+    ldr r12, [r1]
+    mov r12, r12, lsr #8
+    mov r12, r12, lsl #8
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@end_offset_1_block_loop:
+    ldmgedb r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, lr, lsl #8
+    orrge lr, r12, lr, lsr #24
+    movge r12, r10, lsl #8
+    orrge r10, r3, r10, lsr #24
+    movge r3, r9, lsl #8
+    orrge r9, r12, r9, lsr #24
+    movge r12, r8, lsl #8
+    orrge r8, r3, r8, lsr #24
+    movge r3, r7, lsl #8
+    orrge r7, r12, r7, lsr #24
+    movge r12, r6, lsl #8
+    orrge r6, r3, r6, lsr #24
+    movge r3, r5, lsl #8
+    orrge r5, r12, r5, lsr #24
+    movge r12, r4, lsl #8
+    orrge r4, r3, r4, lsr #24
+    stmgeda r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @end_offset_1_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@end_offset_1_word_loop:
+    ldrge r3, [r0, #-4]!
+    orrge r12, r12, r3, lsr #24
+    strge r12, [r1], #-4
+    movge r12, r3, lsl #8
+    subges r2, r2, #4
+    bge @end_offset_1_word_loop
+    add r2, r2, #4
+    add r1, r1, #4
+    add r0, r0, #3
+    add r2, r2, #3
+    b @tail
+@end_offset_2:
+    ldr r12, [r1]
+    mov r12, r12, lsr #0x10
+    mov r12, r12, lsl #0x10
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@end_offset_2_block_loop:
+    ldmgedb r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, lr, lsl #0x10
+    orrge lr, r12, lr, lsr #16
+    movge r12, r10, lsl #0x10
+    orrge r10, r3, r10, lsr #16
+    movge r3, r9, lsl #0x10
+    orrge r9, r12, r9, lsr #16
+    movge r12, r8, lsl #0x10
+    orrge r8, r3, r8, lsr #16
+    movge r3, r7, lsl #0x10
+    orrge r7, r12, r7, lsr #16
+    movge r12, r6, lsl #0x10
+    orrge r6, r3, r6, lsr #16
+    movge r3, r5, lsl #0x10
+    orrge r5, r12, r5, lsr #16
+    movge r12, r4, lsl #0x10
+    orrge r4, r3, r4, lsr #16
+    stmgeda r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @end_offset_2_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@end_offset_2_word_loop:
+    ldrge r3, [r0, #-4]!
+    orrge r12, r12, r3, lsr #16
+    strge r12, [r1], #-4
+    movge r12, r3, lsl #0x10
+    subges r2, r2, #4
+    bge @end_offset_2_word_loop
+    add r2, r2, #4
+    add r1, r1, #4
+    add r0, r0, #2
+    add r2, r2, #2
+    b @tail
+@end_offset_3:
+    ldr r12, [r1]
+    mov r12, r12, lsr #0x18
+    mov r12, r12, lsl #0x18
+    stmdb sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #0x20
+@end_offset_3_block_loop:
+    ldmgedb r0!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    movge r3, lr, lsl #0x18
+    orrge lr, r12, lr, lsr #8
+    movge r12, r10, lsl #0x18
+    orrge r10, r3, r10, lsr #8
+    movge r3, r9, lsl #0x18
+    orrge r9, r12, r9, lsr #8
+    movge r12, r8, lsl #0x18
+    orrge r8, r3, r8, lsr #8
+    movge r3, r7, lsl #0x18
+    orrge r7, r12, r7, lsr #8
+    movge r12, r6, lsl #0x18
+    orrge r6, r3, r6, lsr #8
+    movge r3, r5, lsl #0x18
+    orrge r5, r12, r5, lsr #8
+    movge r12, r4, lsl #0x18
+    orrge r4, r3, r4, lsr #8
+    stmgeda r1!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subges r2, r2, #0x20
+    bge @end_offset_3_block_loop
+    add r2, r2, #0x20
+    ldmia sp!, {r4, r5, r6, r7, r8, r9, r10, lr}
+    subs r2, r2, #4
+@end_offset_3_word_loop:
+    ldrge r3, [r0, #-4]!
+    orrge r12, r12, r3, lsr #8
+    strge r12, [r1], #-4
+    movge r12, r3, lsl #0x18
+    subges r2, r2, #4
+    bge @end_offset_3_word_loop
+    add r2, r2, #4
+    add r1, r1, #4
+    add r0, r0, #1
+    add r2, r2, #1
+    b @tail
+@tail:
+    tst r2, #4
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    tst r2, #2
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    tst r2, #1
+    ldrneb r3, [r0, #-1]!
+    strneb r3, [r1, #-1]!
+    bx lr
+
+}
+
+#pragma thumb on
+
+// Clears 36 bytes
+asm void MI_Zero36B(void *dest) {
+    mov r1, #0
+    mov r2, #0
+    mov r3, #0
+    stmia r0!, {r1, r2, r3}
+    stmia r0!, {r1, r2, r3}
+    stmia r0!, {r1, r2, r3}
+    bx lr
+}
+// clang-format on
+#endif

@@ -1,0 +1,346 @@
+// NitroSDK's libfx fx_mtx33.c: the 3x3 fixed point matrix functions, after fx_mtx22.c in ARM9 main. The file split is
+// by function group (one source file per matrix size) and fairly sure; the names are the SDK's.
+// The functions that store through stm/ldm with writeback (MWCC does not generate those), and the three rotations,
+// whose stores MWCC schedules differently, were hand-written assembly and are asm functions here.
+#include "nitro/fx.h"
+#include "nitro/mi.h"
+
+#pragma thumb off
+#if defined(SDK_PORT_3DS)
+// C versions for GCC, which has no Metrowerks inline assembly
+void MTX_Identity33_(MtxFx33 *mtx) {
+    mtx->m[0][0] = FX32_ONE;
+    mtx->m[0][1] = 0;
+    mtx->m[0][2] = 0;
+    mtx->m[1][0] = 0;
+    mtx->m[1][1] = FX32_ONE;
+    mtx->m[1][2] = 0;
+    mtx->m[2][0] = 0;
+    mtx->m[2][1] = 0;
+    mtx->m[2][2] = FX32_ONE;
+}
+
+void MTX_Copy33To44_(const MtxFx33 *src, MtxFx44 *dst) {
+    int row;
+    int column;
+
+    for (row = 0; row < 3; row++) {
+        for (column = 0; column < 3; column++) {
+            dst->m[row][column] = src->m[row][column];
+        }
+        dst->m[row][3] = 0;
+    }
+    dst->m[3][0] = 0;
+    dst->m[3][1] = 0;
+    dst->m[3][2] = 0;
+    dst->m[3][3] = FX32_ONE;
+}
+
+void MTX_Scale33_(MtxFx33 *mtx, fx32 x, fx32 y, fx32 z) {
+    mtx->m[0][0] = x;
+    mtx->m[0][1] = 0;
+    mtx->m[0][2] = 0;
+    mtx->m[1][0] = 0;
+    mtx->m[1][1] = y;
+    mtx->m[1][2] = 0;
+    mtx->m[2][0] = 0;
+    mtx->m[2][1] = 0;
+    mtx->m[2][2] = z;
+}
+
+void MTX_RotX33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    mtx->m[0][0] = FX32_ONE;
+    mtx->m[0][1] = 0;
+    mtx->m[0][2] = 0;
+    mtx->m[1][0] = 0;
+    mtx->m[1][1] = cos;
+    mtx->m[1][2] = sin;
+    mtx->m[2][0] = 0;
+    mtx->m[2][1] = -sin;
+    mtx->m[2][2] = cos;
+}
+
+void MTX_RotY33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    mtx->m[0][0] = cos;
+    mtx->m[0][1] = 0;
+    mtx->m[0][2] = -sin;
+    mtx->m[1][0] = 0;
+    mtx->m[1][1] = FX32_ONE;
+    mtx->m[1][2] = 0;
+    mtx->m[2][0] = sin;
+    mtx->m[2][1] = 0;
+    mtx->m[2][2] = cos;
+}
+
+void MTX_RotZ33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    mtx->m[0][0] = cos;
+    mtx->m[0][1] = sin;
+    mtx->m[0][2] = 0;
+    mtx->m[1][0] = -sin;
+    mtx->m[1][1] = cos;
+    mtx->m[1][2] = 0;
+    mtx->m[2][0] = 0;
+    mtx->m[2][1] = 0;
+    mtx->m[2][2] = FX32_ONE;
+}
+
+// The scale, applied to a matrix: under SDK_PORT_3DS, since the matching
+// build's copy below is in the Metrowerks half of the file
+void MTX_ScaleApply33(const MtxFx33 *src, MtxFx33 *dest, fx32 x, fx32 y, fx32 z) {
+    dest->m[0][0] = (fx32)(((fx64)x * src->m[0][0]) >> FX32_SHIFT);
+    dest->m[0][1] = (fx32)(((fx64)x * src->m[0][1]) >> FX32_SHIFT);
+    dest->m[0][2] = (fx32)(((fx64)x * src->m[0][2]) >> FX32_SHIFT);
+    dest->m[1][0] = (fx32)(((fx64)y * src->m[1][0]) >> FX32_SHIFT);
+    dest->m[1][1] = (fx32)(((fx64)y * src->m[1][1]) >> FX32_SHIFT);
+    dest->m[1][2] = (fx32)(((fx64)y * src->m[1][2]) >> FX32_SHIFT);
+    dest->m[2][0] = (fx32)(((fx64)z * src->m[2][0]) >> FX32_SHIFT);
+    dest->m[2][1] = (fx32)(((fx64)z * src->m[2][1]) >> FX32_SHIFT);
+    dest->m[2][2] = (fx32)(((fx64)z * src->m[2][2]) >> FX32_SHIFT);
+}
+
+#else
+// clang-format off
+asm void MTX_Identity33_(MtxFx33 *mtx) {
+    mov r2, #0x1000
+    str r2, [r0, #0x20]
+    mov r3, #0
+    stmia r0!, {r2, r3}
+    mov r1, #0
+    stmia r0!, {r1, r3}
+    stmia r0!, {r2, r3}
+    stmia r0!, {r1, r3}
+    bx lr
+}
+
+// clang-format on
+
+// Copies through ldm and stm with writeback, which MWCC does not generate
+// clang-format off
+asm void MTX_Copy33To44_(const MtxFx33 *src, MtxFx44 *dst) {
+    stmdb sp!, {r4}
+    mov ip, #0
+    ldmia r0!, {r2, r3, r4}
+    stmia r1!, {r2, r3, r4, ip}
+    ldmia r0!, {r2, r3, r4}
+    stmia r1!, {r2, r3, r4, ip}
+    ldmia r0!, {r2, r3, r4}
+    stmia r1!, {r2, r3, r4, ip}
+    mov r2, #0x1000
+    str ip, [r1, #0]
+    str ip, [r1, #4]
+    str ip, [r1, #8]
+    str r2, [r1, #0xc]
+    ldmia sp!, {r4}
+    bx lr
+}
+
+// clang-format on
+#pragma thumb on
+
+// Stores through stm with writeback, which MWCC does not generate
+// clang-format off
+asm void MTX_Scale33_(MtxFx33 *mtx, fx32 x, fx32 y, fx32 z) {
+    stmia r0!, {r1}
+    mov r1, #0
+    str r3, [r0, #0x1c]
+    mov r3, #0
+    stmia r0!, {r1, r3}
+    stmia r0!, {r1, r2, r3}
+    mov r2, #0
+    stmia r0!, {r1, r3}
+    bx lr
+}
+
+// clang-format on
+
+#pragma thumb off
+void MTX_ScaleApply33(const MtxFx33 *src, MtxFx33 *dest, fx32 x, fx32 y, fx32 z) {
+    dest->m[0][0] = (fx32)(((fx64)x * src->m[0][0]) >> FX32_SHIFT);
+    dest->m[0][1] = (fx32)(((fx64)x * src->m[0][1]) >> FX32_SHIFT);
+    dest->m[0][2] = (fx32)(((fx64)x * src->m[0][2]) >> FX32_SHIFT);
+    dest->m[1][0] = (fx32)(((fx64)y * src->m[1][0]) >> FX32_SHIFT);
+    dest->m[1][1] = (fx32)(((fx64)y * src->m[1][1]) >> FX32_SHIFT);
+    dest->m[1][2] = (fx32)(((fx64)y * src->m[1][2]) >> FX32_SHIFT);
+    dest->m[2][0] = (fx32)(((fx64)z * src->m[2][0]) >> FX32_SHIFT);
+    dest->m[2][1] = (fx32)(((fx64)z * src->m[2][1]) >> FX32_SHIFT);
+    dest->m[2][2] = (fx32)(((fx64)z * src->m[2][2]) >> FX32_SHIFT);
+}
+#pragma thumb on
+
+// clang-format off
+asm void MTX_RotX33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    mov r3, #1
+    lsl r3, r3, #0xc
+    str r3, [r0, #0]
+    mov r3, #0
+    str r3, [r0, #4]
+    str r3, [r0, #8]
+    str r3, [r0, #0xc]
+    str r2, [r0, #0x10]
+    str r1, [r0, #0x14]
+    str r3, [r0, #0x18]
+    neg r1, r1
+    str r1, [r0, #0x1c]
+    str r2, [r0, #0x20]
+    bx lr
+}
+
+// clang-format on
+
+// clang-format off
+asm void MTX_RotY33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    str r2, [r0, #0]
+    str r2, [r0, #0x20]
+    mov r3, #0
+    str r3, [r0, #4]
+    str r3, [r0, #0xc]
+    str r3, [r0, #0x14]
+    str r3, [r0, #0x1c]
+    neg r2, r1
+    mov r3, #1
+    lsl r3, r3, #0xc
+    str r1, [r0, #0x18]
+    str r2, [r0, #8]
+    str r3, [r0, #0x10]
+    bx lr
+}
+
+// clang-format on
+
+// clang-format off
+asm void MTX_RotZ33_(MtxFx33 *mtx, fx32 sin, fx32 cos) {
+    stmia r0!, {r2}
+    mov r3, #0
+    stmia r0!, {r1, r3}
+    neg r1, r1
+    stmia r0!, {r1, r2}
+    mov r1, #1
+    lsl r1, r1, #0xc
+    str r3, [r0, #0]
+    str r3, [r0, #4]
+    str r3, [r0, #8]
+    str r1, [r0, #0xc]
+    bx lr
+}
+
+// clang-format on
+#endif
+
+#pragma thumb off
+void MTX_RotAxis33(MtxFx33 *mtx, const VecFx32 *axis, fx32 sin, fx32 cos) {
+    fx64 omc = FX32_ONE - cos;
+    fx64 x = axis->x;
+    fx64 y = axis->y;
+    fx64 z = axis->z;
+    fx32 axisTerm;
+    fx32 sinTerm;
+
+    axisTerm = (fx32)((x * x * omc) >> 24);
+    mtx->m[0][0] = axisTerm + cos;
+    axisTerm = (fx32)((y * y * omc) >> 24);
+    mtx->m[1][1] = axisTerm + cos;
+    axisTerm = (fx32)((z * z * omc) >> 24);
+    mtx->m[2][2] = axisTerm + cos;
+    axisTerm = (fx32)((omc * x * y) >> 24);
+    sinTerm = (fx32)(((fx64)sin * z) >> FX32_SHIFT);
+    mtx->m[0][1] = axisTerm + sinTerm;
+    mtx->m[1][0] = axisTerm - sinTerm;
+    axisTerm = (fx32)((omc * x * z) >> 24);
+    sinTerm = (fx32)(((fx64)sin * y) >> FX32_SHIFT);
+    mtx->m[0][2] = axisTerm - sinTerm;
+    mtx->m[2][0] = axisTerm + sinTerm;
+    axisTerm = (fx32)((omc * y * z) >> 24);
+    sinTerm = (fx32)(((fx64)sin * x) >> FX32_SHIFT);
+    mtx->m[1][2] = axisTerm + sinTerm;
+    mtx->m[2][1] = axisTerm - sinTerm;
+}
+
+int MTX_Inverse33(const MtxFx33 *mtx, MtxFx33 *inv) {
+    MtxFx33 tmp;
+    MtxFx33 *dst;
+    fx32 t0, t1, t2, u0, u1, u2, u3, u4, u5;
+    fx32 det;
+    fx32 invDet;
+
+    dst = (mtx == inv) ? &tmp : inv;
+
+    t1 = (fx32)(((fx64)mtx->m[1][1] * mtx->m[2][2] - (fx64)mtx->m[1][2] * mtx->m[2][1] + 0x800) >> FX32_SHIFT);
+    t0 = (fx32)(((fx64)mtx->m[1][0] * mtx->m[2][2] - (fx64)mtx->m[1][2] * mtx->m[2][0] + 0x800) >> FX32_SHIFT);
+    t2 = (fx32)(((fx64)mtx->m[1][0] * mtx->m[2][1] - (fx64)mtx->m[1][1] * mtx->m[2][0] + 0x800) >> FX32_SHIFT);
+    det = (fx32)(((fx64)mtx->m[0][0] * t1 - (fx64)mtx->m[0][1] * t0 + (fx64)mtx->m[0][2] * t2 + 0x800) >> FX32_SHIFT);
+    if (det == 0) {
+        return -1;
+    }
+    FX_InvAsync(det);
+    u0 = (fx32)(((fx64)mtx->m[0][1] * mtx->m[2][2] - (fx64)mtx->m[2][1] * mtx->m[0][2]) >> FX32_SHIFT);
+    u1 = (fx32)(((fx64)mtx->m[0][1] * mtx->m[1][2] - (fx64)mtx->m[1][1] * mtx->m[0][2]) >> FX32_SHIFT);
+    u2 = (fx32)(((fx64)mtx->m[0][0] * mtx->m[2][2] - (fx64)mtx->m[2][0] * mtx->m[0][2]) >> FX32_SHIFT);
+    u3 = (fx32)(((fx64)mtx->m[0][0] * mtx->m[1][2] - (fx64)mtx->m[1][0] * mtx->m[0][2]) >> FX32_SHIFT);
+    invDet = FX_GetDivResult();
+    dst->m[0][0] = (fx32)(((fx64)invDet * t1) >> FX32_SHIFT);
+    dst->m[0][1] = -(fx32)(((fx64)invDet * u0) >> FX32_SHIFT);
+    dst->m[0][2] = (fx32)(((fx64)invDet * u1) >> FX32_SHIFT);
+    dst->m[1][0] = -(fx32)(((fx64)invDet * t0) >> FX32_SHIFT);
+    dst->m[1][1] = (fx32)(((fx64)invDet * u2) >> FX32_SHIFT);
+    dst->m[1][2] = -(fx32)(((fx64)invDet * u3) >> FX32_SHIFT);
+    dst->m[2][0] = (fx32)(((fx64)invDet * t2) >> FX32_SHIFT);
+    u4 = (fx32)(((fx64)mtx->m[0][0] * mtx->m[2][1] - (fx64)mtx->m[2][0] * mtx->m[0][1]) >> FX32_SHIFT);
+    dst->m[2][1] = -(fx32)(((fx64)invDet * u4) >> FX32_SHIFT);
+    u5 = (fx32)(((fx64)mtx->m[0][0] * mtx->m[1][1] - (fx64)mtx->m[1][0] * mtx->m[0][1]) >> FX32_SHIFT);
+    dst->m[2][2] = (fx32)(((fx64)invDet * u5) >> FX32_SHIFT);
+    if (dst == &tmp) {
+        MI_Copy36B(&tmp, inv);
+    }
+    return 0;
+}
+
+void MTX_Concat33(const MtxFx33 *a, const MtxFx33 *b, MtxFx33 *ab) {
+    MtxFx33 tmp;
+    MtxFx33 *dst;
+    fx32 a0, a1, a2;
+    fx32 b0, b1, b2;
+
+    if (ab == b) {
+        dst = &tmp;
+    } else {
+        dst = ab;
+    }
+    a0 = a->m[0][0];
+    a1 = a->m[0][1];
+    a2 = a->m[0][2];
+    dst->m[0][0] = (fx32)(((fx64)a0 * b->m[0][0] + (fx64)a1 * b->m[1][0] + (fx64)a2 * b->m[2][0]) >> FX32_SHIFT);
+    dst->m[0][1] = (fx32)(((fx64)a0 * b->m[0][1] + (fx64)a1 * b->m[1][1] + (fx64)a2 * b->m[2][1]) >> FX32_SHIFT);
+    b0 = b->m[0][2];
+    b1 = b->m[1][2];
+    b2 = b->m[2][2];
+    dst->m[0][2] = (fx32)(((fx64)a0 * b0 + (fx64)a1 * b1 + (fx64)a2 * b2) >> FX32_SHIFT);
+    a0 = a->m[1][0];
+    a1 = a->m[1][1];
+    a2 = a->m[1][2];
+    dst->m[1][2] = (fx32)(((fx64)a0 * b0 + (fx64)a1 * b1 + (fx64)a2 * b2) >> FX32_SHIFT);
+    dst->m[1][1] = (fx32)(((fx64)a0 * b->m[0][1] + (fx64)a1 * b->m[1][1] + (fx64)a2 * b->m[2][1]) >> FX32_SHIFT);
+    b0 = b->m[0][0];
+    b1 = b->m[1][0];
+    b2 = b->m[2][0];
+    dst->m[1][0] = (fx32)(((fx64)a0 * b0 + (fx64)a1 * b1 + (fx64)a2 * b2) >> FX32_SHIFT);
+    a0 = a->m[2][0];
+    a1 = a->m[2][1];
+    a2 = a->m[2][2];
+    dst->m[2][0] = (fx32)(((fx64)a0 * b0 + (fx64)a1 * b1 + (fx64)a2 * b2) >> FX32_SHIFT);
+    dst->m[2][1] = (fx32)(((fx64)a0 * b->m[0][1] + (fx64)a1 * b->m[1][1] + (fx64)a2 * b->m[2][1]) >> FX32_SHIFT);
+    dst->m[2][2] = (fx32)(((fx64)a0 * b->m[0][2] + (fx64)a1 * b->m[1][2] + (fx64)a2 * b->m[2][2]) >> FX32_SHIFT);
+    if (dst == &tmp) {
+        *ab = tmp;
+    }
+}
+
+void MTX_MultVec33(const VecFx32 *vec, const MtxFx33 *mtx, VecFx32 *dest) {
+    fx32 x = vec->x;
+    fx32 y = vec->y;
+    fx32 z = vec->z;
+
+    dest->x = (fx32)(((fx64)x * mtx->m[0][0] + (fx64)y * mtx->m[1][0] + (fx64)z * mtx->m[2][0]) >> FX32_SHIFT);
+    dest->y = (fx32)(((fx64)x * mtx->m[0][1] + (fx64)y * mtx->m[1][1] + (fx64)z * mtx->m[2][1]) >> FX32_SHIFT);
+    dest->z = (fx32)(((fx64)x * mtx->m[0][2] + (fx64)y * mtx->m[1][2] + (fx64)z * mtx->m[2][2]) >> FX32_SHIFT);
+}
+#pragma thumb on

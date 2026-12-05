@@ -1,0 +1,68 @@
+; Sun shadows (remaster.txt: shadows on), the scene's opaque polygons: the
+; same as gx3d_passthrough.v.pica (the position exactly as it gives it),
+; and where each vertex is in the shadow map (smtx, port_shadow.c: rows on
+; x, y, w, 1): texture coordinate 0 (s, t) and its w (the distance from the
+; sun) for the shadow map on texture unit 0. The DS's texture goes on
+; unit 1, its coordinates as texture coordinate 1. A vertex whose alpha is
+; 254 (NITRO_SHADOW_CAST_ONLY: upright, a wall) or 252
+; (NITRO_SHADOW_NEITHER: a character's card, cast by its copy turned to the
+; sun) doesn't receive: its distance 0, nearest the sun, lit.
+.constf byteScale(0.003921568393707275390625, 1.0001, 1.0, 0.0)
+.constf roles(254.5, 253.5, 252.5, 0.0)
+.alias clrdiv byteScale.xxxx
+.alias flatW byteScale.yyyy
+.alias one byteScale.zzzz
+.fvec mtx[4]
+.fvec stereo
+.fvec smtx[4]
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0.xy
+.out - texcoord0w outtc0.p
+.out outtc1 texcoord1
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+
+.entry recvmain
+.proc recvmain
+    mov r0, inpos
+    ; r1.x = (w - convergence) * strength, kept within -limit * w ..
+    ; limit * w (stereo.z: no vertex shifted more than that much of a
+    ; half screen width), for w > 1 only
+    add r1.x, -stereo.yyyy, r0.wwww
+    mul r1.x, stereo.xxxx, r1.xxxx
+    mul r2.y, stereo.zzzz, r0.wwww
+    min r1.x, r1.xxxx, r2.yyyy
+    max r1.x, r1.xxxx, -r2.yyyy
+    slt r2.x, flatW, r0.wwww
+    mul r1.x, r1.xxxx, r2.xxxx
+    add r0.x, r0.xxxx, r1.xxxx
+    dp4 outpos.x, mtx[0], r0
+    dp4 outpos.y, mtx[1], r0
+    dp4 outpos.z, mtx[2], r0
+    dp4 outpos.w, mtx[3], r0
+    ; the shadow map: on (x, y, w, 1) before the stereo shift
+    mov r3.xy, inpos
+    mov r3.z, inpos.wwww
+    mov r3.w, one
+    ; (into r6, outtc0 written once and whole below: on a 3DS each of an
+    ; output's components is to be written exactly once or the GPU hangs,
+    ; 3dbrew GPU/Pitfalls; the other two programs write theirs whole too)
+    dp4 r6.x, smtx[0], r3
+    dp4 r6.y, smtx[1], r3
+    dp4 r4.z, smtx[3], r3
+    ; r5.x: 1 if it receives (alpha 255, or 253: above 254.5, or above
+    ; 252.5 and 253.5 and below)
+    slt r5.x, roles.xxxx, inclr.wwww
+    sge r5.y, roles.yyyy, inclr.wwww
+    slt r5.z, roles.zzzz, inclr.wwww
+    mul r5.y, r5.yyyy, r5.zzzz
+    add r5.x, r5.xxxx, r5.yyyy
+    mul r6.z, r4.zzzz, r5.xxxx
+    mov r6.w, one
+    mov outtc0, r6
+    mul outclr, clrdiv, inclr
+    mov outtc1, intex
+    end
+.end

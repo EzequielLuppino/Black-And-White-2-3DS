@@ -1,0 +1,60 @@
+; Stage 2: the PICA200 vertex program for the DS's polygons, assembled by
+; picasso. The CPU has done the DS transforms, clipping and viewport: the
+; position is the DS's clip space, x and y in -w..w over the DS's screen.
+; What's left to the GPU:
+;  - the stereoscopic shift (the 3D slider): x moves by
+;    stereo.x * (w - stereo.y) / w, in half screen widths: nothing at the
+;    convergence distance stereo.y, to the right (the right eye; the left
+;    eye gets the opposite sign in stereo.x) further away, to the left
+;    nearer, and never more than stereo.z either way. Only
+;    for perspective vertices (w > 1): a flat (orthographic) polygon stays
+;    at the screen's depth;
+;  - the view matrix (mtx): where on the 3DS's screen the DS's screen
+;    goes (the whole upper screen; its 400 pixels for a wide view), and the
+;    3DS's rotated framebuffers, and, for the edge marking passes, a shift
+;    of a pixel.
+; PICA fetches byte colours as 0..255 floats, not normalized 0..1.
+; W is kept for perspective-correct interpolation.
+.constf byteScale(0.003921568393707275390625, 1.0001, 0.0, 0.0)
+.alias clrdiv byteScale.xxxx
+.alias flatW byteScale.yyyy
+.fvec mtx[4]
+.fvec stereo
+; (tcshift: added to texture coordinate 1 alone, for the GPU's edge marking
+; passes: a pixel's neighbour read beside the pixel itself; 0 otherwise)
+.fvec tcshift
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+; (texture coordinate 1 the same: texture unit 1 is left bound after the
+; sun shadows' mask pass, and the GPU wants coordinates for it)
+.out outtc1 texcoord1
+; (texture coordinate 2 the unshifted one, for texture unit 2)
+.out outtc2 texcoord2
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+
+.proc main
+    mov r0, inpos
+    ; r1.x = (w - convergence) * strength, kept within -limit * w ..
+    ; limit * w (stereo.z: no vertex shifted more than that much of a
+    ; half screen width), for w > 1 only
+    add r1.x, -stereo.yyyy, r0.wwww
+    mul r1.x, stereo.xxxx, r1.xxxx
+    mul r2.y, stereo.zzzz, r0.wwww
+    min r1.x, r1.xxxx, r2.yyyy
+    max r1.x, r1.xxxx, -r2.yyyy
+    slt r2.x, flatW, r0.wwww
+    mul r1.x, r1.xxxx, r2.xxxx
+    add r0.x, r0.xxxx, r1.xxxx
+    dp4 outpos.x, mtx[0], r0
+    dp4 outpos.y, mtx[1], r0
+    dp4 outpos.z, mtx[2], r0
+    dp4 outpos.w, mtx[3], r0
+    mul outclr, clrdiv, inclr
+    mov outtc0, intex
+    add outtc1, tcshift, intex
+    mov outtc2, intex
+    end
+.end

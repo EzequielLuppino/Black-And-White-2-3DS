@@ -1,0 +1,60 @@
+# Build products
+port/build/
+port/pak/build/
+port/saved-builds/
+*.o
+*.a
+*.d
+*.elf
+*.map
+*.3dsx
+*.smdh
+*.cia
+*.3ds
+*.cci
+*.cxi
+*.shbin
+__pycache__/
+*.pyc
+.venv/
+
+# Game data: never commit any of it (ROMs, saves, extracted files, data packs, the decompilation's res/)
+*.nds
+*.srl
+*.dsi
+*.sav
+*.pak
+*.narc
+*.sdat
+res/
+orig/
+extract/
+data_pack/
+manifest.json
+!port/**/manifest.json.example
+
+# The decompilation's downloaded tools (the Metrowerks compiler and friends)
+tools/dsd
+tools/dsd.rev
+tools/src/
+tools/objdiff-cli
+tools/wibo
+tools/sjiswrap.exe
+tools/mwccarm
+
+# Console captures and logs from testing
+*.bmp
+log.txt
+log-prev.txt
+env.txt
+settings.txt
+input*.bin
+snapshot*.bin
+gxrec.bin
+pak-warm.bin
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

@@ -1,0 +1,324 @@
+/*
+ * gx3d_replay: the geometry engine (port_gx3d.c) on the PC, fed a recording
+ * of a game's input to it (PORT_GX3D_RECORD or the "gxrec N" debug command:
+ * gxrec.bin on the SD card), for profiling the engine and checking that a
+ * change to it leaves its output alone.
+ *
+ *   gx3d_replay gxrec.bin [loops] [--dump out.txt]
+ *
+ * Each published scene is built into the PICA renderer's vertex batches
+ * (NitroPort_Gx3dBuildBatchesDepths, the 3DS program's "GPU build"), as the
+ * 3DS program does, but not drawn. The run prints the time per scene; with
+ * --dump, a checksum of every scene's triangles and batch vertices, one line
+ * a scene, so two builds of the engine can be compared scene by scene.
+ * Build it with port/tools/gx3d_replay/build.sh (gprof with PROFILE=1).
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <nitro_port_gx3d.h>
+#include <nitro_port_gx3d_vertex.h>
+
+extern unsigned char NitroPort_IoReg[];
+
+static NitroGx3dGpuVertex sVertices[NITRO_GX3D_PICA_MAX_VERTICES];
+static NitroGx3dBatch sBatches[1024];
+static float sDepths[NITRO_GX3D_PICA_MAX_VERTICES];
+#ifndef GX3D_REPLAY_BARE
+static FILE *sDump;
+#endif
+static unsigned long sScenes, sTriangles, sBatchVertices;
+
+static uint32_t fnv(uint32_t h, const void *data, size_t n)
+{
+    const unsigned char *p = data;
+
+    while (n--) {
+        h = (h ^ *p++) * 16777619u;
+    }
+    return h;
+}
+
+/* The 3DS program's hook (port_gx3d_image.c there): the scene's batches. */
+void NitroPort_Gx3dScenePublished(void)
+{
+    uint32_t serial = 0;
+    const NitroGx3dScene *scene = NitroPort_Gx3dAcquireScene(&serial);
+    size_t nb = 0, count;
+    unsigned lost = 0;
+
+    if (scene == NULL) {
+        return;
+    }
+    count = NitroPort_Gx3dBuildBatchesDepths(scene, sVertices, NITRO_GX3D_PICA_MAX_VERTICES, sBatches,
+                                             sizeof(sBatches) / sizeof(sBatches[0]), &nb, &lost, sDepths);
+    /* GX3D_EDGEINFO=1: each scene's DISP3DCNT and edge-marking registers
+     * (which of the DS's outline features a recording uses) */
+    if (getenv("GX3D_EDGEINFO") != NULL) {
+        NitroGx3dEdgeSetup e;
+        unsigned opaque = 0, translucent = 0, ids = 0;
+        uint64_t seen = 0;
+        size_t t;
+
+        NitroPort_Gx3dEdgeSetupFrom(&e, scene->disp3dcnt, scene->regs3d);
+        for (t = 0; t < scene->count; t++) {
+            uint32_t attr = scene->triangles[t].polygon_attr;
+            if (NitroPort_Gx3dTriangleTranslucent(&scene->triangles[t])) {
+                translucent++;
+            } else {
+                opaque++;
+                seen |= 1ull << ((attr >> 24) & 63);
+            }
+        }
+        for (t = 0; t < 64; t++) {
+            ids += (unsigned)((seen >> t) & 1);
+        }
+        printf("edge %u aa %u clearId %u clearAlpha %u clearDepth %06x colors %04x %04x %04x %04x %04x %04x %04x %04x; "
+               "opaque %u translucent %u, opaque IDs %u (mask %016llx)\n",
+               e.enabled, e.antialias, e.clearId, e.clearAlpha, (unsigned)e.clearDepth, e.colors[0], e.colors[1],
+               e.colors[2], e.colors[3], e.colors[4], e.colors[5], e.colors[6], e.colors[7], opaque, translucent, ids,
+               (unsigned long long)seen);
+    }
+    sScenes++;
+    sTriangles += scene->count;
+    sBatchVertices += count;
+#ifndef GX3D_REPLAY_BARE
+    if (sDump != NULL) {
+        uint32_t h = 2166136261u;
+        unsigned t, k;
+
+        /* field by field (the structures' padding is left out) */
+        for (t = 0; t < scene->count; t++) {
+            const NitroGx3dTriangle *tri = &scene->triangles[t];
+
+            for (k = 0; k < 3; k++) {
+                const NitroGx3dVertex *v = &tri->v[k];
+
+                h = fnv(h, v->clip, sizeof(v->clip));
+                h = fnv(h, &v->x, sizeof(v->x));
+                h = fnv(h, &v->y, sizeof(v->y));
+                h = fnv(h, &v->depth, sizeof(v->depth));
+                h = fnv(h, &v->inv_w, sizeof(v->inv_w));
+                h = fnv(h, &v->s, sizeof(v->s));
+                h = fnv(h, &v->t, sizeof(v->t));
+                h = fnv(h, &v->color, sizeof(v->color));
+            }
+            h = fnv(h, &tri->polygon_attr, sizeof(tri->polygon_attr));
+            h = fnv(h, &tri->texture_param, sizeof(tri->texture_param));
+            h = fnv(h, &tri->palette_base, sizeof(tri->palette_base));
+            h = fnv(h, &tri->sort_key, sizeof(tri->sort_key));
+        }
+        uint32_t g = fnv(2166136261u, sVertices, count * sizeof(sVertices[0]));
+
+        g = fnv(g, sDepths, count * sizeof(sDepths[0]));
+        fprintf(sDump, "scene %lu tris %u %08lx batches %u verts %u %08lx\n", sScenes, (unsigned)scene->count,
+                (unsigned long)h, (unsigned)nb, (unsigned)count, (unsigned long)g);
+    }
+#endif
+    NitroPort_Gx3dReleaseScene(scene);
+}
+
+/* The threaded engine (NitroPort_Gx3dStartThread) in one thread: the
+ * worker's loop run inline whenever the ring is full and after each
+ * record, so a profile shows the game thread's side (decode, shadow, ring)
+ * and the worker's (NitroPort_Gx3dThreadMain) apart. */
+static const volatile int sStopped = 0;
+
+static void drain_inline(void *context)
+{
+    (void)context;
+    NitroPort_Gx3dThreadMain(&sStopped);
+}
+
+static void nothing(void *context)
+{
+    (void)context;
+}
+
+static int sStageBReplay;
+
+static void start_threaded(void)
+{
+    NitroGx3dThreadOps ops;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.wait_worker = nothing;
+    ops.wake_worker = nothing;
+    ops.wait_producer = drain_inline;
+    ops.wake_producer = nothing;
+    ops.keep_every_scene = 1;   /* (every scene, as recorded: the dump compares them all) */
+    NitroPort_Gx3dStartThread(&ops);
+    if (sStageBReplay) {
+        NitroPort_Gx3dStartStageB(NULL, NULL);
+    }
+}
+
+/* The recording's records, fed to the engine's entry points (loops times). */
+static unsigned long sBoxChecks, sBoxMismatches;   /* (record 8: the console's box results) */
+static void replay(const uint32_t *rec, size_t words, int loops, int threaded)
+{
+    int loop;
+    size_t i;
+
+    memcpy(NitroPort_IoReg + 0x320, &rec[1], 0xA0);
+    memcpy(NitroPort_IoReg + 0x60, &rec[1 + 0xA0 / 4], 4);
+    NitroPort_Gx3dReset();
+    if (threaded) {
+        start_threaded();
+    }
+    for (loop = 0; loop < loops; loop++) {
+        i = 2 + 0xA0 / 4;
+        while (i + 2 <= words) {
+            uint32_t type = rec[i], count = rec[i + 1];
+            const uint32_t *w = &rec[i + 2];
+
+            if (i + 2 + count > words) {
+                break;
+            }
+            switch (type) {
+            case 1:
+                NitroPort_GxFifoWords(w, count);
+                break;
+            case 3:
+                NitroPort_GxDirectWrite((int)w[0], w[1]);
+                break;
+            case 4:
+                NitroPort_Gx3dClearStackError();
+                break;
+            case 5:
+                NitroPort_Gx3dSyncResults();
+                break;
+            case 6:
+                NitroPort_Gx3dRefreshStatus();
+                break;
+            case 7:
+                break;   /* (a reset mid-recording: not replayed) */
+            case 8: {
+                /* A box test's result as the game read it on the console:
+                 * checked against the replay's own (the engine's state as
+                 * these commands leave it) */
+                extern int NitroPort_Gx3dBoxResult(void);
+                int mine = NitroPort_Gx3dBoxResult();
+
+                sBoxChecks++;
+                if (mine != (int)w[0]) {
+                    sBoxMismatches++;
+                    if (sBoxMismatches <= 20) {
+                        fprintf(stderr, "[boxcheck] record %lu: the console read %s, the replay works out %s\n",
+                                (unsigned long)i, w[0] ? "visible" : "hidden", mine ? "visible" : "hidden");
+                    }
+                }
+                break;
+            }
+            }
+            i += 2 + count;
+            if (threaded) {
+                NitroPort_Gx3dFlush();
+                drain_inline(NULL);
+            }
+        }
+    }
+    if (threaded) {
+        NitroPort_Gx3dStopThread();   /* (everything handed on done, the second stage's too) */
+    }
+}
+
+#ifdef GX3D_REPLAY_BARE
+/* The bare ARM build (arm_profile.py runs it in an emulator, counting each
+ * function's instructions): the recording is already in memory. Returns
+ * the scenes built. */
+unsigned long replay_entry(const uint32_t *rec, size_t words, int loops, int threaded)
+{
+    sStageBReplay = threaded > 1;
+    replay(rec, words, loops, threaded);
+    return sScenes;
+}
+#else
+int main(int argc, char **argv)
+{
+    FILE *f;
+    uint32_t *rec;
+    long size;
+    size_t words;
+    int loops = 1, a, threaded = 0;
+    struct timespec t0, t1;
+    double ms;
+
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s gxrec.bin [loops] [--dump out.txt]\n", argv[0]);
+        return 2;
+    }
+    /* GX3D_TRACE=N: the first N vertices traced ([gxtr] lines: each one's
+     * source, clip position and the position matrix's diagonal). */
+    /* GX3D_VERBOSE=1: the engine's log on stderr (stubs.c keeps it quiet) */
+    if (getenv("GX3D_VERBOSE") != NULL) {
+        extern int NitroPort_ReplayVerbose;
+
+        NitroPort_ReplayVerbose = 1;
+    }
+    if (getenv("GX3D_TRACE") != NULL) {
+        extern void NitroPort_Gx3dTrace(unsigned n);
+
+        NitroPort_Gx3dTrace((unsigned)atoi(getenv("GX3D_TRACE")));
+    }
+    for (a = 2; a < argc; a++) {
+        if (strcmp(argv[a], "--dump") == 0 && a + 1 < argc) {
+            sDump = fopen(argv[++a], "w");
+        } else if (strcmp(argv[a], "--no-clip-cache") == 0) {
+            extern int NitroPort_Gx3dNoClipCache;
+            NitroPort_Gx3dNoClipCache = 1;
+        } else if (strcmp(argv[a], "--look-all") == 0) {
+            extern int NitroPort_Gx3dHiddenAlwaysLook;
+            NitroPort_Gx3dHiddenAlwaysLook = 1;
+        } else if (strcmp(argv[a], "--stage-b") == 0) {
+            sStageBReplay = 1;
+        } else if (strcmp(argv[a], "--threaded") == 0) {
+            threaded = 1;
+        } else {
+            loops = atoi(argv[a]);
+        }
+    }
+    f = fopen(argv[1], "rb");
+    if (f == NULL) {
+        perror(argv[1]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    rec = malloc((size_t)size);
+    if (rec == NULL || fread(rec, 1, (size_t)size, f) != (size_t)size) {
+        fprintf(stderr, "can't read %s\n", argv[1]);
+        return 1;
+    }
+    fclose(f);
+    words = (size_t)size / 4;
+    if (words < 2 + 0xA0 / 4 || rec[0] != 0x58524758u) {
+        fprintf(stderr, "%s: not a recording\n", argv[1]);
+        return 1;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    replay(rec, words, loops, threaded);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    printf("%lu scenes, %.1f triangles and %.1f batch vertices a scene, %.3f ms a scene\n", sScenes,
+           sScenes ? (double)sTriangles / sScenes : 0.0, sScenes ? (double)sBatchVertices / sScenes : 0.0,
+           sScenes ? ms / sScenes : 0.0);
+    {
+        uint32_t skipped = 0;
+
+        NitroPort_Gx3dThreadWork(NULL, NULL, NULL, &skipped);
+        printf("vertices in hidden lists, not worked out: %.1f a scene\n", sScenes ? (double)skipped / sScenes : 0.0);
+    }
+    if (sBoxChecks != 0) {
+        printf("box tests the console read: %lu, %lu of them different from the replay's\n", sBoxChecks, sBoxMismatches);
+    }
+    if (sDump != NULL) {
+        fclose(sDump);
+    }
+    return 0;
+}
+#endif
