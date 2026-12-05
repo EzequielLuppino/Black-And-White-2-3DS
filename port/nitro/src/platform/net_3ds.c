@@ -410,6 +410,7 @@ typedef struct {
     uint32_t rcvNxt;          /* the next byte from the game */
     uint32_t sndIsn, sndUna, sndNxt;
     uint32_t window;          /* the game's */
+    uint32_t mss;             /* the most it takes in a segment (its SYN's MSS) */
     uint8_t buf[TCP_BUF];     /* from the server, from sndUna on */
     uint32_t bufLen;
     int serverEof, finSent, gameFin;
@@ -530,6 +531,33 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
         t->sndIsn = (uint32_t)svcGetSystemTick();
         t->sndUna = t->sndNxt = t->sndIsn;
         t->window = rd16(seg + 14);
+        t->mss = 536; /* (TCP's default, without the option) */
+        {
+            uint32_t o = 20;
+
+            while (o + 1 < hl) {
+                if (seg[o] == 0) {
+                    break;
+                }
+                if (seg[o] == 1) {
+                    o++;
+                    continue;
+                }
+                if (seg[o] == 2 && seg[o + 1] == 4 && o + 4 <= hl) {
+                    t->mss = rd16(seg + o + 2);
+                }
+                if (seg[o + 1] < 2) {
+                    break;
+                }
+                o += seg[o + 1];
+            }
+            if (t->mss > TCP_MSS) {
+                t->mss = TCP_MSS;
+            }
+            if (t->mss < 64) {
+                t->mss = 64;
+            }
+        }
         t->started = t->last = osGetTime();
         t->sock = socket(AF_INET, SOCK_STREAM, 0);
         if (t->sock < 0) {
@@ -681,8 +709,8 @@ static int tcp_poll(void)
         while (unsent > 0 && inFlight < t->window) {
             uint32_t n = unsent;
 
-            if (n > TCP_MSS) {
-                n = TCP_MSS;
+            if (n > t->mss) {
+                n = t->mss;
             }
             if (n > t->window - inFlight) {
                 n = t->window - inFlight;
