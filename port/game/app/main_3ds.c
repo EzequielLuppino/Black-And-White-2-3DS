@@ -5766,7 +5766,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-rosalina)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-perf)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */

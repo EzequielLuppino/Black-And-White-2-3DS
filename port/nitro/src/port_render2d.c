@@ -9651,6 +9651,32 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
                           noScroll == last[e].noScroll);
         }
     }
+    if (e == 1 && last[e].valid && small != last[e].small) {
+        /* Engine B, only its palettes changed since the frame before (the
+         * C-Gear's lamps and panels fade by palette, each frame): drawn every
+         * other such frame, the picture before shown meanwhile, a frame late
+         * at most. All of the sub screen drawn for a colour cost the display
+         * thread ~7 ms a frame there, and the frames went late (56 a second
+         * with the C-Gear and 3D on, 2026-12-05). PORT_PLTT_HALF=0: each. */
+        static u32 sPrevNoPltt[2];
+        static int sPrevKnown[2], sSkipped[2], sHalf = -1;
+        u32 noPltt = SmallSignatureOf(e, split, gpuBg, gpuObjs, gpuCircle, rowsShown, SIG_NO_PLTT, gpuSign, signMasked);
+        int plttOnly = sPrevKnown[e] && noPltt == sPrevNoPltt[e];
+
+        if (sHalf < 0) {
+            const char *v = getenv("PORT_PLTT_HALF");
+
+            sHalf = v == NULL || atoi(v) != 0;
+        }
+        sPrevNoPltt[e] = noPltt;
+        sPrevKnown[e] = 1;
+        if (sHalf && plttOnly && !sSkipped[e]) {
+            sSkipped[e] = 1;
+            __atomic_fetch_add(&sCheckTicks[e], ClockNow() - checkStart, __ATOMIC_RELAXED);
+            return 0;
+        }
+        sSkipped[e] = 0;
+    }
     if (e == 1 && last[e].valid && last[e].vramWhole && small != last[e].small && noScrollOam == last[e].noScrollOam) {
         int lo, hi;
 

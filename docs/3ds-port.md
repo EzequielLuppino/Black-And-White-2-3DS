@@ -753,6 +753,39 @@ It has no speed option yet, so it is not turned off when the game runs faster
 than 30 Hz: at 60 Hz every V-blank has a new scene, and the in-between image
 (halfway between two consecutive scenes) is shown each time.
 
+### Where the last frames go: the field with the C-Gear (2026-12-05)
+
+The heaviest place found so far is the Aspertia lookout early in the game, with
+3D on and the C-Gear's screen showing: about 59 frames a second on a New 3DS,
+measured with a replay of the walk there (the user's save and recording, kept
+outside the repository). The game itself keeps up (it misses 0 to 2 of 60
+frames there); the display thread doesn't quite: per frame it draws both
+engines' 2D (about 7 ms, nearly all of it engine B, the C-Gear's screen),
+composes (1 ms) and transfers (2 ms), about 14 ms of the 16.7, with peaks over.
+The C-Gear's screen is drawn again in full nearly every frame: its lamps and
+panels fade by palette and its sprites animate each frame, and its other parts
+change too, so drawing only the lines that changed seldom applies.
+
+What was measured (the same replay each time):
+
+| Change | Frames a second |
+| --- | --- |
+| Before (engine B on the display thread) | 58.3 |
+| Engine B drawn every other frame when only its palettes changed (kept: `PORT_PLTT_HALF=0` turns it off) | 59.0 |
+| Engine B's helper on core 3 | 48.8 (the system holds that core) |
+| Engine B's helper on core 0, the game's priority | 56.1 |
+| The same at a lower priority | 41.5 |
+| Every other frame when only palettes and sprites changed | 59.0 (no more than palettes alone) |
+| Engine B's helper on core 1 (as before, with a share of that core) | 47, and Rosalina's menu froze the console |
+
+What is left, if the last frame is wanted: engine B's full draw itself
+(`port_render2d.c`, a 256x192 picture of several layers with blending and
+windows, ~7 ms, ~140 ns a pixel) made cheaper. For instance, the layers drawn
+once into an index buffer and only the colour look-up done again when the
+palette alone changes, or the per-pixel layer walk specialised for the
+C-Gear's few layers. No other core has room: core 1 freezes Rosalina, core 3
+answers too late, core 0 is the game's and the GPU's.
+
 ### Stereoscopic 3D
 
 The port draws the 3D twice, once per eye. Each projected vertex moves on the
