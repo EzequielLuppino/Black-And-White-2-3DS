@@ -29,6 +29,12 @@ static int sValue[NITRO_OPT_COUNT];
 static int sReady, sDirty;
 static char sPath[256];
 static char sGameFile[512];   /* (game_file: a path, not a number) */
+static char sWfcDns[32] = "178.62.43.212";   /* (wfc_dns: Kaeru WFC's) */
+
+const char *NitroPort_WfcDns(void)
+{
+    return sWfcDns;
+}
 
 const char *NitroPort_GameFile(void)
 {
@@ -100,6 +106,9 @@ static int Write(const char *path)
     fprintf(f, "\n# Your own Black 2 or White 2 (USA) game file, its path on the SD card. Chosen in the\n"
                "# game's file browser at the start; delete the path to choose again.\n"
                "game_file %s\n", sGameFile);
+    fprintf(f, "\n# The DNS server of the game's Wi-Fi connection (Nintendo WFC): Kaeru WFC's, the community's\n"
+               "# replacement, unless you choose another.\n"
+               "wfc_dns %s\n", sWfcDns);
     for (i = 0; i < NITRO_OPT_COUNT; i++) {
         fprintf(f, "\n# %s\n%s %d\n", sDefs[i].about, sDefs[i].name, sValue[i]);
     }
@@ -152,6 +161,10 @@ int NitroPort_OptionsLoad(const char *path)
         }
         if (hash != NULL) {
             *hash = '\0';
+        }
+        if (sscanf(line, "wfc_dns %31s", sWfcDns) == 1) {
+            NitroPort_Log("[options] wfc_dns %s", sWfcDns);
+            continue;
         }
         if (sscanf(line, "%63s %d", name, &value) != 2) {
             continue;

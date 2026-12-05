@@ -9,15 +9,21 @@
  * keeps them (0x20) and a version at 0x1FE that says the console has no TWL
  * pages.
  *
- * The Wi-Fi configuration that the DWC library looks for here is left empty:
- * nothing sets it up, and a game that asks for it reads 0xFF. The first word
- * of the user settings is the offset of that configuration divided by 8
- * (see lib/dwc/src/bm/dwc_nvram.c); 0x80 puts it at the start of the image,
- * where the DWC's four pages of 0x100 bytes are.
+ * The Wi-Fi configuration that the DWC library looks for here (the first
+ * word of the user settings is its offset divided by 8, lib/dwc/src/bm/
+ * dwc_nvram.c; 0x7FC0 puts it at 0x3FA00, as on a DS) holds one connection,
+ * set up as a DS's Wi-Fi settings would be: the port's virtual access point
+ * (port_wm.c, "BW2-3DS", no WEP, DHCP) and a DNS server, Kaeru WFC's by
+ * default (settings.txt's wfc_dns), the community's replacement for the
+ * Nintendo Wi-Fi Connection. Its four pages of 0x100 bytes (DWCMemPage,
+ * lib/dwc/include/dwc/bm.h, each with its CRC-16) are kept in nvram.bin
+ * beside the save whenever the game writes them: the Wi-Fi ID the game makes
+ * at its first connection, and so its friend code, stays the same.
  */
 #include <nitro.h>
 #include <nitro_port.h>
 
+#include <stdio.h>
 #include <string.h>
 
 /* The framing of the words that the ARM9 sends, as nitro/nvram.h's library
@@ -45,8 +51,11 @@
 #define NVRAM_VERSION_ADDRESS 0x1fe
 #define NVRAM_VERSION_NO_TWL_PAGES 0x10
 /* The Wi-Fi configuration's address, in units of 8 bytes, counted back from
- * the user settings by 0x400 bytes: 0x80 puts it at 0. */
-#define NVRAM_WIFI_SETTINGS_OFFSET 0x80
+ * there by 0x400 bytes: 0x7FC0 puts it at 0x3FA00, near the flash's end, as
+ * on a DS (at 0 it lay under the user settings at 0x20 and the version at
+ * 0x1FE, which broke two of its pages: the game reset them every start) */
+#define NVRAM_WIFI_SETTINGS_OFFSET 0x7fc0
+#define WIFI_BASE (NVRAM_WIFI_SETTINGS_OFFSET * 8 - 0x400)
 
 /* The words of the command that is arriving, and how many have come */
 #define NVRAM_WORDS 8
@@ -58,6 +67,122 @@ static BOOL sWriteEnabled;
 static u8 sFlash[NVRAM_BYTES];
 static BOOL sFlashReady;
 
+/* ------------------------------------------------- the Wi-Fi settings */
+
+#define WIFI_PAGES 4
+#define WIFI_PAGE_BYTES 0x100
+#define WIFI_BYTES (WIFI_PAGES * WIFI_PAGE_BYTES)
+/* (DWCBMApInfo's fields, lib/dwc/include/dwc/bm.h) */
+#define AP_SSID 0x40
+#define AP_IP 0xc0
+#define AP_DNS0 0xc8
+#define AP_DNS1 0xcc
+#define AP_WEP_MODE 0xe6
+#define AP_SET_TYPE 0xe7
+#define AP_STATE 0xef
+#define PAGE_CRC 0xfe
+#define SET_TYPE_NONE 0xff
+
+const char NitroPort_WifiSsid[] = "BW2-3DS";
+static char sNvramPath[256];
+static u8 sDns[4] = { 178, 62, 43, 212 };   /* Kaeru WFC */
+
+void NitroPort_SetNvramPath(const char *path)
+{
+    snprintf(sNvramPath, sizeof(sNvramPath), "%s", path != NULL ? path : "");
+}
+
+void NitroPort_SetWifiDns(const u8 dns[4])
+{
+    memcpy(sDns, dns, 4);
+}
+
+void NitroPort_GetWifiDns(u8 dns[4])
+{
+    memcpy(dns, sDns, 4);
+}
+
+/* CRC-16/ARC (the reflected 0xA001, from 0), as MATH_CalcCRC16 with the
+ * table DWC makes */
+static u16 crc16(const u8 *data, u32 size)
+{
+    u16 crc = 0;
+    u32 i;
+    int b;
+
+    for (i = 0; i < size; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8; b++) {
+            crc = (crc & 1) ? (u16)((crc >> 1) ^ 0xa001) : (u16)(crc >> 1);
+        }
+    }
+    return crc;
+}
+
+static void seal_page(u8 *page)
+{
+    u16 crc = crc16(page, PAGE_CRC);
+
+    page[PAGE_CRC] = (u8)crc;
+    page[PAGE_CRC + 1] = (u8)(crc >> 8);
+}
+
+/* The pages from nvram.bin, or new ones; then the first connection set to
+ * the virtual access point and the DNS server, whatever it held (the Wi-Fi
+ * ID after it kept). */
+static void make_wifi_pages(u8 *pages)
+{
+    FILE *f = sNvramPath[0] ? fopen(sNvramPath, "rb") : NULL;
+    BOOL loaded = FALSE;
+    int i;
+
+    if (f != NULL) {
+        loaded = fread(pages, 1, WIFI_BYTES, f) == WIFI_BYTES;
+        fclose(f);
+    }
+    if (!loaded) {
+        memset(pages, 0, WIFI_BYTES);
+        for (i = 1; i < 3; i++) {
+            pages[i * WIFI_PAGE_BYTES + AP_SET_TYPE] = SET_TYPE_NONE;
+        }
+    }
+    memset(pages, 0, 0xf0);   /* (the connection; the Wi-Fi ID at 0xf0 stays) */
+    memcpy(pages + AP_SSID, NitroPort_WifiSsid, sizeof(NitroPort_WifiSsid) - 1);
+    memcpy(pages + AP_DNS0, sDns, 4);
+    memcpy(pages + AP_DNS1, sDns, 4);
+    pages[AP_WEP_MODE] = 0;
+    pages[AP_SET_TYPE] = 0;
+    /* (the first two pages carry the mask of the connections in use) */
+    pages[AP_STATE] = 1;
+    pages[WIFI_PAGE_BYTES + AP_STATE] = 1;
+    for (i = 0; i < WIFI_PAGES; i++) {
+        seal_page(pages + i * WIFI_PAGE_BYTES);
+    }
+    NitroPort_Log("[nvram] Wi-Fi settings: access point %s, DNS %u.%u.%u.%u (%s)", NitroPort_WifiSsid, sDns[0],
+                  sDns[1], sDns[2], sDns[3], loaded ? "nvram.bin" : "new");
+}
+
+static void save_wifi_pages(void)
+{
+    char temp[sizeof(sNvramPath) + 8];
+    FILE *f;
+
+    if (!sNvramPath[0]) {
+        return;
+    }
+    snprintf(temp, sizeof(temp), "%s.new", sNvramPath);
+    f = fopen(temp, "wb");
+    if (f == NULL) {
+        return;
+    }
+    if (fwrite(sFlash + WIFI_BASE, 1, WIFI_BYTES, f) != WIFI_BYTES || fclose(f) != 0) {
+        remove(temp);
+        return;
+    }
+    remove(sNvramPath);
+    rename(temp, sNvramPath);
+}
+
 static void make_flash(void)
 {
     OSSystemWork *work = OS_GetSystemWork();
@@ -67,6 +192,7 @@ static void make_flash(void)
     }
     sFlashReady = TRUE;
     memset(sFlash, 0xff, sizeof(sFlash));
+    make_wifi_pages(sFlash + WIFI_BASE);
     memcpy(sFlash + NVRAM_USER_SETTINGS_ADDRESS, work->nvramUserInfo,
            NVRAM_USER_SETTINGS_BYTES);
     sFlash[NVRAM_USER_SETTINGS_ADDRESS] = NVRAM_WIFI_SETTINGS_OFFSET & 0xff;
@@ -149,6 +275,9 @@ void NitroPort_HandleNvram(int tag, u32 data, BOOL err)
              * replace the bytes, as the firmware's programmer makes it. */
             for (i = 0; i < size; i++) {
                 sFlash[address + i] = ((u8 *)buffer)[i];
+            }
+            if (address < WIFI_BASE + WIFI_BYTES && address + size > WIFI_BASE) {
+                save_wifi_pages();
             }
         }
         NitroPort_Log("[nvram] pw %05lx %lu <- %02x %02x", (unsigned long)address, (unsigned long)size,

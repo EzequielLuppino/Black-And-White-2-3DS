@@ -5125,6 +5125,27 @@ static void StallWatchMain(void *arg)
                 CoreWatchReport("the stall's");
             }
         }
+        {
+            /* (the game inside one frame for 3 s: frozen. Where its threads
+             * are, their stacks scanned, and the log written out from here:
+             * a game thread spinning on core 0 starves the main loop, which
+             * writes it otherwise, and the network console) */
+            static u64 dumpedHook;
+            static u64 lastFlush;
+            extern void NitroPort_ThreadDump(void);
+
+            if (hook != 0 && now - hook > 3 * SYSCLOCK_ARM11) {
+                if (hook != dumpedHook) {
+                    dumpedHook = hook;
+                    NitroPort_Log("[stall] the game frozen 3 s in frame %lu: its threads and stacks", (unsigned long)sFrame);
+                    NitroPort_ThreadDump();
+                }
+                if (now - lastFlush > 2 * SYSCLOCK_ARM11) {
+                    lastFlush = now;
+                    LogFlush();
+                }
+            }
+        }
         if (idle > wake && hook > wake && idle != lastIdle && now - idle > SYSCLOCK_ARM11 / 50 && logged < 40) {
             int w;
 
@@ -5571,6 +5592,8 @@ __attribute__((noreturn)) void NitroPort_ResetSystem(u32 parameter)
     }
 }
 
+Handle Port_MainThreadHandle;
+
 int main(int argc, char **argv)
 {
     bool isNew3ds = false;
@@ -5583,6 +5606,9 @@ int main(int argc, char **argv)
     (void)argc;
     (void)argv;
     NitroPort_CrashHandlerHere();
+    /* (the main thread's handle, for the network console's restart
+     * watchdog: it raises this thread's priority when the game spins) */
+    svcDuplicateHandle(&Port_MainThreadHandle, CUR_THREAD_HANDLE);
 
     LightLock_Init(&sLogLock);
     LightLock_Init(&sLogFlushLock);
@@ -5599,7 +5625,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build v0.1.1)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-dev)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */
@@ -5607,6 +5633,40 @@ int main(int argc, char **argv)
     /* (the player's settings, settings.txt beside the save: written with the
      * defaults when there's none) */
     NitroPort_OptionsLoad(DATA_DIR "/settings.txt");
+    /* (a save pushed over the network console, PUT /black2.sav: put in
+     * place before the game opens the save; the one it replaces kept as
+     * black2.sav.prev) */
+    {
+        FILE *next = fopen(SAVE_PATH ".next", "rb");
+
+        if (next != NULL) {
+            fclose(next);
+            remove(SAVE_PATH ".prev");
+            rename(SAVE_PATH, SAVE_PATH ".prev");
+            if (rename(SAVE_PATH ".next", SAVE_PATH) == 0) {
+                NitroPort_Log("[pokebw2] a new save put in place (the old one: black2.sav.prev)");
+            } else {
+                rename(SAVE_PATH ".prev", SAVE_PATH);
+            }
+        }
+    }
+    /* The game's Wi-Fi settings, in the firmware's flash (port_nvram.c):
+     * kept beside the save, the DNS server from settings.txt (wfc_dns) */
+    {
+        extern void NitroPort_SetNvramPath(const char *path);
+        extern void NitroPort_SetWifiDns(const uint8_t dns[4]);
+        unsigned a, b, c, d;
+
+        NitroPort_SetNvramPath(DATA_DIR "/nvram.bin");
+        if (sscanf(NitroPort_WfcDns(), "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 &&
+            d < 256) {
+            const uint8_t dns[4] = { (uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d };
+
+            NitroPort_SetWifiDns(dns);
+        } else {
+            NitroPort_Log("[options] wfc_dns %s isn't an address: Kaeru WFC's", NitroPort_WfcDns());
+        }
+    }
     if (NitroPort_Option(NITRO_OPT_LOWER_MENU)) {
         LowerMenu_SetOn(1);
         NitroPort_Log("[options] the lower screen as a menu");

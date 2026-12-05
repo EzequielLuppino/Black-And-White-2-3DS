@@ -60,6 +60,7 @@ PORT_SRCS := $(filter-out $(addprefix $(PORT)/nitro/src/,$(PORT_SKIP)), \
                 $(wildcard $(PORT)/nitro/src/*.c))
 ifeq ($(TARGET),3ds)
 PORT_SRCS += $(PORT)/nitro/src/platform/3ds.c
+PORT_SRCS += $(PORT)/nitro/src/platform/net_3ds.c
 else
 PORT_SRCS += $(PORT)/nitro/src/platform/host.c
 endif
@@ -118,6 +119,11 @@ ifeq ($(TARGET),3ds)
 $(OUT)/port/nitro/src/platform/3ds.o: $(PORT)/nitro/src/platform/3ds.c
 	@mkdir -p $(dir $@)
 	@echo "  CC  platform/3ds.c"
+	@$(CC) $(PORT_CFLAGS) -I$(DEVKITPRO)/libctru/include -MMD -MP -c $< -o $@
+# (the virtual access point's network: libctru's sockets)
+$(OUT)/port/nitro/src/platform/net_3ds.o: $(PORT)/nitro/src/platform/net_3ds.c
+	@mkdir -p $(dir $@)
+	@echo "  CC  platform/net_3ds.c"
 	@$(CC) $(PORT_CFLAGS) -I$(DEVKITPRO)/libctru/include -MMD -MP -c $< -o $@
 endif
 

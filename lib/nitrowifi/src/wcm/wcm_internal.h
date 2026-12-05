@@ -60,7 +60,14 @@ struct WCMWork {
             u16 nwmAssociationId;           // 0x43e4
             u16 nwmConnectionFailureReason; // 0x43e6
         };
-    };
+    }
+#if defined(SDK_PORT_3DS)
+    // (the 3DS build: GCC aligns the OSAlarm's 64-bit ticks to 8, so the fields after it sit 8 bytes further than
+    // MWCC put them, and the buffer that WM_Init must have 32-byte aligned wasn't: WM_Init refused it and the Wi-Fi
+    // connection never started. Aligned here whatever comes before; the work still fits DWC's 0x4800 bytes)
+    __attribute__((aligned(32)))
+#endif
+    ;
 };
 
 // sWcmGlobal, right after WCM's anchor: the globals WCMi_InitCpsif sets up once

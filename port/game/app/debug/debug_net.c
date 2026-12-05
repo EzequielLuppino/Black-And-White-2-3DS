@@ -54,9 +54,36 @@ int Net_RestartRequested(void)
     return s_restart;
 }
 
+/* (a restart the main loop doesn't take in 4 s, the game frozen and the
+ * loop starved: the app run again from here, the process ended without the
+ * tidy close) */
+static void RestartWatchdog(void *arg)
+{
+    extern Handle Port_MainThreadHandle;
+
+    (void)arg;
+    svcSleepThread(4000000000LL);
+    /* (first the tidy way: the main loop above the spinning game thread,
+     * so it takes the restart and closes the program properly; the forced
+     * end of the process brought the console down to the HOME Menu once) */
+    NitroPort_Log("[debug] the restart wasn't taken in 4 s (the game frozen?): the main loop raised");
+    Debug_FlushLog();
+    if (Port_MainThreadHandle != 0) {
+        svcSetThreadPriority(Port_MainThreadHandle, 0x19);
+    }
+    svcSleepThread(8000000000LL);
+    NitroPort_Log("[debug] still not closed: relaunching from the network console");
+    Debug_FlushLog();
+    Port_RelaunchSelf();
+    svcExitProcess();
+}
+
 void Net_RequestRestart(void)
 {
-    s_restart = 1;
+    if (!s_restart) {
+        s_restart = 1;
+        threadCreate(RestartWatchdog, NULL, 8 * 1024, 0x2E, -2, true);
+    }
 }
 
 void Net_NoteCmd(void)
@@ -586,6 +613,15 @@ static void handle(int c)
 
             snprintf(full, sizeof(full), "%s/%s", DEBUG_DATA_DIR, path + 1);
             receive_file(c, full, length);
+        } else if (strcmp(path, "/black2.sav") == 0) {
+            /* (a save for the next start: written beside the one in use,
+             * which the running game may still write; main_3ds.c puts it in
+             * place, keeping the old one as black2.sav.prev) */
+            if (length != 512 * 1024) {
+                respond(c, "400 Bad Request", "a save is 524288 bytes\n", 23, "text/plain");
+            } else {
+                receive_file(c, DEBUG_DATA_DIR "/black2.sav.next", length);
+            }
         } else if (strcmp(path, "/input-play.bin") == 0) {
             receive_file(c, INPUT_PLAY_PATH, length);
             Pad_Play(INPUT_PLAY_PATH);
@@ -751,9 +787,14 @@ static void server_thread(void *arg)
 
         FD_ZERO(&fds);
         FD_SET(s_listen_fd, &fds);
-        wait.tv_sec = 1;
+        /* (a look, not a wait: every socket call of the program goes
+         * through one session with the 3DS's socket service, so a select
+         * waiting here held the game's own network (port_wm.c's access
+         * point, platform/net_3ds.c) for up to its timeout on every call) */
+        wait.tv_sec = 0;
         wait.tv_usec = 0;
         if (select(s_listen_fd + 1, &fds, NULL, NULL, &wait) <= 0) {
+            svcSleepThread(20000000LL);
             continue;
         }
         c = accept(s_listen_fd, (struct sockaddr *)&peer, &peer_len);
@@ -781,7 +822,10 @@ void Net_Start(int port)
     rc = ndmuInit();
     NitroPort_Log("[debug] net ndmuInit %08lx", (unsigned long)rc);
     s_on = 1;
-    s_thread = threadCreate(server_thread, (void *)(uintptr_t)port, 32 * 1024, 0x3E, -2, false);
+    /* (just above the game's priority: a game thread spinning on its core
+     * must not silence the console that shows where it spins; it waits on
+     * the network almost always) */
+    s_thread = threadCreate(server_thread, (void *)(uintptr_t)port, 32 * 1024, 0x2F, -2, false);
     if (s_thread == NULL) {
         NitroPort_Log("[debug] net server thread failed");
         s_on = 0;

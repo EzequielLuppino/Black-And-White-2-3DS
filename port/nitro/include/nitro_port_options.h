@@ -34,4 +34,8 @@ int NitroPort_OptionsSave(void);
 const char *NitroPort_GameFile(void);
 void NitroPort_SetGameFile(const char *path);
 
+/* The DNS server of the game's Wi-Fi connection (settings.txt's wfc_dns, a
+ * dotted address; Kaeru WFC's 178.62.43.212 unless set). */
+const char *NitroPort_WfcDns(void);
+
 #endif /* NITRO_PORT_OPTIONS_H */

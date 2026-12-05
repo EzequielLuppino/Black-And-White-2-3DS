@@ -129,3 +129,28 @@ void NitroPortPlatform_Sleep(uint32_t microseconds)
     t.tv_nsec = (long)(microseconds % 1000000u) * 1000L;
     nanosleep(&t, NULL);
 }
+
+/* The virtual access point's network (nitro_port.h): none on the PC, whose
+ * tests don't go online. */
+void NitroPort_NetStart(const uint8_t stationMac[6], const uint8_t apMac[6])
+{
+    (void)stationMac;
+    (void)apMac;
+}
+
+void NitroPort_NetStop(void)
+{
+}
+
+void NitroPort_NetSend(const void *frame, uint32_t length)
+{
+    (void)frame;
+    (void)length;
+}
+
+uint32_t NitroPort_NetTake(void *frame, uint32_t max)
+{
+    (void)frame;
+    (void)max;
+    return 0;
+}

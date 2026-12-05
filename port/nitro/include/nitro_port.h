@@ -357,6 +357,26 @@ void NitroPort_InitArm7Services(void);
 /* Each V-blank: the wireless answers now due (src/port_wm.c). */
 void NitroPort_WmVBlank(void);
 
+/* The Wi-Fi settings in the firmware's flash (src/port_nvram.c): the file
+ * that keeps them beside the save, and the DNS server of their connection
+ * (Kaeru WFC's 178.62.43.212 unless set). Before the game starts. The
+ * virtual access point's name. */
+void NitroPort_SetNvramPath(const char *path);
+void NitroPort_SetWifiDns(const u8 dns[4]);
+extern const char NitroPort_WifiSsid[];
+
+/* The virtual access point's network (src/platform/net_3ds.c): what the
+ * game's TCP/IP stack sends through the wireless's DCF mode goes out over
+ * the 3DS's own connection, and what comes back is handed to the game.
+ * Frames are as the DCF mode carries them: the LLC/SNAP header, the
+ * Ethernet type, the packet. Any thread; the platform's own thread does the
+ * work. No-ops on the PC (platform/host.c). */
+void NitroPort_NetStart(const u8 stationMac[6], const u8 apMac[6]);
+void NitroPort_NetStop(void);
+void NitroPort_NetSend(const void *frame, u32 length);
+/* The next frame for the game (its length; 0: none), at most max bytes. */
+u32 NitroPort_NetTake(void *frame, u32 max);
+
 /* Save-card backing store: raw 512 KiB FLASH image, emulator .sav layout.
  * Set before CARD_IdentifyBackup. A missing file is created filled with 0xFF.
  * Changing the path while a card request is active is not supported. */
