@@ -142,6 +142,10 @@ void NitroPort_NetStop(void)
 {
 }
 
+void NitroPort_NetShutdown(void)
+{
+}
+
 void NitroPort_NetSend(const void *frame, uint32_t length)
 {
     (void)frame;

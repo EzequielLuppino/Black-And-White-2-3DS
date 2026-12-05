@@ -21,6 +21,7 @@ void BW2Main(void);
 /* The user's settings, as the DS's firmware would have left them. A later
  * version reads them from the 3DS's own settings; for now the defaults are
  * the American ones of the ROM. */
+static int sPakIsWhite2;
 static const u16 sNickname[] = { 'B', 'W', '2', 0 };
 
 void NitroPort_Start(const char *pakPath, const char *manifestPath, const char *savePath)
@@ -41,6 +42,7 @@ void NitroPort_Start(const char *pakPath, const char *manifestPath, const char *
     if (pak == PAK_ERR_BUILD_ID) {
         /* A White 2 pack: the same program plays both. */
         pak = NitroPort_OpenPak(pakPath, manifestPath, BW2_PAK_BUILD_ID_WHITE2);
+        sPakIsWhite2 = 1;
     }
     if (pak != PAK_OK) {
         NitroPort_Log("[nitro] cannot open the data pack %s (error %d)", pakPath, (int)pak);
@@ -66,6 +68,19 @@ void NitroPort_Start(const char *pakPath, const char *manifestPath, const char *
      * offset must read as one the DS mode may use: the DSi-only part starts
      * as far into the ROM as the field can say. */
     ((CARDRomHeader *)HW_ROM_HEADER_BUF)->twlRegionStart = 0xFFFF;
+    /* The cartridge's identity, which the online login sends (DWC stops the
+     * game when the game code is empty): from the player's ROM, or the US
+     * cartridges' with a data pack. */
+    {
+        unsigned char id[0x20];
+
+        if (!NitroPort_RomIdentity(id)) {
+            memset(id, 0, sizeof(id));
+            memcpy(id, sPakIsWhite2 ? "POKEMON W2\0\0IRDO01" : "POKEMON B2\0\0IREO01", 18);
+        }
+        memcpy((void *)HW_ROM_HEADER_BUF, id, 0x14);
+        ((u8 *)HW_ROM_HEADER_BUF)[0x1e] = id[0x1e];
+    }
 
     NitroPort_InitArm7Services();
 

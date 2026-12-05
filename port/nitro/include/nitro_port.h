@@ -373,6 +373,8 @@ extern const char NitroPort_WifiSsid[];
  * work. No-ops on the PC (platform/host.c). */
 void NitroPort_NetStart(const u8 stationMac[6], const u8 apMac[6]);
 void NitroPort_NetStop(void);
+/* The program closing: the network's thread ends (its sockets closed) */
+void NitroPort_NetShutdown(void);
 void NitroPort_NetSend(const void *frame, u32 length);
 /* The next frame for the game (its length; 0: none), at most max bytes. */
 u32 NitroPort_NetTake(void *frame, u32 max);

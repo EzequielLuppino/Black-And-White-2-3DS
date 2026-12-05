@@ -27,6 +27,9 @@ PakResult NitroPort_OpenPak(const char *pak_path, const char *manifest_path,
  * full or trimmed): its FAT for the files, its name table for the paths.
  * Check the ROM before (port_rompick.c); replaces any open pack. */
 PakResult NitroPort_OpenRom(const char *rom_path);
+/* The opened ROM's header bytes 0x00-0x1f (title, game and maker codes,
+ * version): 1, or 0 with no ROM opened (a data pack) */
+int NitroPort_RomIdentity(unsigned char out[0x20]);
 void NitroPort_ClosePak(void);
 BOOL NitroPort_IsPakOpen(void);
 /* The port's own files in the pack (docs/PAK_FORMAT.md): a size (0: none),

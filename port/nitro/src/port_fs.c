@@ -388,6 +388,20 @@ static int fnt_walk(FntWalk *w, u32 dir, const char *prefix, int depth)
     }
 }
 
+/* The cartridge's identity from the header of the player's ROM: the title,
+ * game code, maker code, unit code (0x00-0x13) and the ROM version (0x1e),
+ * which the online login sends. The rest of the header (its tables) stays
+ * empty in the port. */
+static unsigned char sRomIdentity[0x20];
+static int sRomIdentityKnown;
+
+int NitroPort_RomIdentity(unsigned char out[0x20])
+{
+    if (!sRomIdentityKnown) return 0;
+    memcpy(out, sRomIdentity, sizeof(sRomIdentity));
+    return 1;
+}
+
 PakResult NitroPort_OpenRom(const char *rom_path)
 {
     Pak *pak = NULL;
@@ -402,6 +416,8 @@ PakResult NitroPort_OpenRom(const char *rom_path)
     if (result != PAK_OK) return result;
     result = pak_read_at(pak, 0, header, sizeof(header));
     if (result != PAK_OK) goto fail;
+    memcpy(sRomIdentity, header, sizeof(sRomIdentity));
+    sRomIdentityKnown = 1;
     fnt_off = fnt_u32(header + 0x40);
     fnt_size = fnt_u32(header + 0x44);
     result = PAK_ERR_FORMAT;

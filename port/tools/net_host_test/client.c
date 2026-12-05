@@ -56,14 +56,87 @@ static int take(uint8_t *ip, int ms)
 }
 
 static uint32_t sSeq, sAck;
+static uint16_t sDport = 80;
 static void tcp(uint32_t dst, uint8_t flags, const char *data, uint32_t len)
 {
     uint8_t s[1500];
     memset(s, 0, 20);
-    wr16(s, 40000), wr16(s + 2, 80), wr32(s + 4, sSeq), wr32(s + 8, sAck);
+    wr16(s, sDport == 80 ? 40000 : 40001), wr16(s + 2, sDport), wr32(s + 4, sSeq), wr32(s + 8, sAck);
     s[12] = 5 << 4, s[13] = flags, wr16(s + 14, 8192);
     memcpy(s + 20, data, len);
     send_ip(6, ME, dst, s, 20 + len);
+}
+
+/* The login's start, as the game's SSL begins it: a TLS 1.0 hello (RC4 suites, as the DS offers) to Kaeru's
+ * login server, port 443, and its answer (several packets: the certificates) through to the end of the
+ * server's hello */
+static int tls_hello(uint32_t nas)
+{
+    static uint8_t hello[] = {
+        0x16, 0x03, 0x01, 0x00, 0x2f, 0x01, 0x00, 0x00, 0x2b, 0x03, 0x01,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+        30, 31, 32,
+        0x00, 0x00, 0x04, 0x00, 0x05, 0x00, 0x04, 0x01, 0x00,
+    };
+    static uint8_t rx[16384];
+    uint8_t ip[1600];
+    uint32_t rlen = 0, at;
+    int n, idle = 0, done = 0;
+
+    sDport = 443, sSeq = 5000, sAck = 0;
+    tcp(nas, 0x02, "", 0);
+    { /* (past the first connection's last packets) */
+        int k = 0;
+        do {
+            n = take(ip, 16000);
+            k++;
+        } while (n && k < 200 && !(ip[9] == 6 && rd16(ip + 20) == 443));
+    }
+    if (!n || (ip[20 + 13] & 0x12) != 0x12) {
+        printf("TLS: no SYN-ACK from the login server (%d bytes, flags %02x)\n", n, n ? ip[33] : 0);
+        return 3;
+    }
+    sSeq = 5001, sAck = rd32(ip + 20 + 4) + 1;
+    tcp(nas, 0x18, (const char *)hello, sizeof(hello));
+    sSeq += sizeof(hello);
+    while (idle < 30 && !done) {
+        n = take(ip, 100);
+        if (!n) {
+            idle++;
+            continue;
+        }
+        idle = 0;
+        if (ip[9] == 6) {
+            uint32_t hl = (ip[20 + 12] >> 4) * 4, dl = rd16(ip + 2) - 20 - hl, seq = rd32(ip + 24);
+            if (dl && seq == sAck && rlen + dl <= sizeof(rx)) {
+                memcpy(rx + rlen, ip + 20 + hl, dl), rlen += dl, sAck += dl;
+            } else if (dl) {
+                printf("TLS: a segment out of order (seq %u, wanted %u, %u bytes)\n", seq, sAck, dl);
+            }
+            if (rd16(ip + 20) != 443 || (ip[33] & 0x04)) {
+                continue;
+            }
+            if (ip[33] & 0x01) {
+                printf("TLS: the server closed the connection\n");
+                break;
+            }
+            tcp(nas, 0x10, "", 0);
+            /* (the records so far: done at the server hello's end, handshake type 14) */
+            for (at = 0; at + 5 <= rlen;) {
+                uint32_t len = rd16(rx + at + 3), h;
+                if (at + 5 + len > rlen) {
+                    break;
+                }
+                for (h = at + 5; rx[at] == 0x16 && h + 4 <= at + 5 + len; h += 4 + ((rx[h + 1] << 16) | rd16(rx + h + 2))) {
+                    done |= rx[h] == 14;
+                }
+                at += 5 + len;
+            }
+        }
+    }
+    printf("TLS: %u bytes from the login server%s\n", rlen, done ? ", through its hello's end" : " (unfinished)");
+    tcp(nas, 0x04, "", 0);
+    return done ? 0 : 4;
 }
 
 int main(void)
@@ -75,6 +148,7 @@ int main(void)
     char resp[4096] = "";
     size_t rlen = 0;
 
+    setvbuf(stdout, NULL, _IOLBF, 0);
     NitroPort_NetStart(st, ap);
     /* DHCP discover */
     memset(u, 0, sizeof(u));
@@ -142,5 +216,8 @@ int main(void)
         }
     }
     printf("TCP: %d bytes received%s\n---\n%.300s\n---\n", got, fin ? ", closed by the server" : "", resp);
-    return strstr(resp, "X-Organization: Nintendo") ? 0 : 2;
+    if (!strstr(resp, "X-Organization: Nintendo")) {
+        return 2;
+    }
+    return tls_hello(0xb23e2bd4);
 }

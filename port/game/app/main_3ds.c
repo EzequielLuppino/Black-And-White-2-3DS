@@ -4583,13 +4583,34 @@ void NitroPort_LogFlush(void)
     LogFlush();
 }
 
+/* (set by the game's thread, which then waits for good: the main thread
+ * closes the program as from the HOME menu. exit() on the game's thread
+ * closed the services under the other threads and took the console down,
+ * 2026-12-05) */
+static volatile int sGameTerminated;
+
 void NitroPort_Terminate(void)
 {
-    NitroPort_Log("[pokebw2] the game stopped");
+    extern void *NitroPort_TerminateCaller;
+    uint32_t *sp = __builtin_frame_address(0);
+    int i, found = 0;
+
+    NitroPort_Log("[pokebw2] the game stopped (OS_Terminate from %p)", NitroPort_TerminateCaller);
+    /* (the code addresses on the stack, the callers before it: addr2line
+     * on the build's .elf names them) */
+    for (i = 0; i < 512 && found < 24; i++) {
+        uint32_t w = sp[i];
+
+        if (w >= 0x00100000u && w < 0x01100000u && (w & 1u) == 0) {
+            NitroPort_Log("[pokebw2]   stack +%03x: %08lx", i * 4, (unsigned long)w);
+            found++;
+        }
+    }
     LogFlush();
-    Debug_Shutdown();
-    NitroPort_CardFlush();
-    exit(0);
+    __atomic_store_n(&sGameTerminated, 1, __ATOMIC_SEQ_CST);
+    for (;;) {
+        svcSleepThread(1000000000LL);
+    }
 }
 
 /* --------------------------------------------------------------- the sound */
@@ -5625,7 +5646,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-dev)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-ssl)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */
@@ -6023,6 +6044,11 @@ int main(int argc, char **argv)
             NitroPort_ThreadDump();
             LogFlush();
         }
+        if (__atomic_load_n(&sGameTerminated, __ATOMIC_SEQ_CST)) {
+            /* (the game stopped itself: closed as from the HOME menu) */
+            SuspendHook(APTHOOK_ONEXIT, NULL);
+            break;
+        }
         if (Debug_RestartRequested() || __atomic_load_n(&sResetRequested, __ATOMIC_SEQ_CST)) {
             /* (the network console's restart or the game's soft reset: the
              * game set to run again, then the threads parked as for the HOME
@@ -6074,6 +6100,13 @@ int main(int argc, char **argv)
     }
     /* (each step logged and written as it goes: a close that hangs shows
      * where) */
+    NitroPort_Log("[pokebw2] closing: the network");
+    LogFlush();
+    {
+        extern void NitroPort_NetShutdown(void);
+
+        NitroPort_NetShutdown();
+    }
     NitroPort_Log("[pokebw2] closing: the network console");
     LogFlush();
     /* (the debug server's thread wakes every second in select()) */

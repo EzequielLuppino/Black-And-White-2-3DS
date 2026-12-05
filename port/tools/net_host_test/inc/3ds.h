@@ -27,6 +27,7 @@ static inline u64 svcGetSystemTick(void) { return osGetTime() * 268111; }
 typedef pthread_t *Thread;
 static inline Thread threadCreate(void (*f)(void *), void *a, size_t st, int pr, int core, int det) {
     static pthread_t t; (void)st; (void)pr; (void)core; (void)det; pthread_create(&t, 0, (void *(*)(void *))f, a); return &t; }
+static inline int threadJoin(Thread t, u64 ns) { (void)ns; return t ? pthread_join(*t, NULL) : 0; }
 static inline Result svcGetThreadPriority(s32 *p, Handle h) { (void)h; *p = 0x30; return 0; }
 static inline Result socInit(u32 *c, u32 s) { (void)c; (void)s; return 0; }
 static inline void aptSetSleepAllowed(int a) { (void)a; }

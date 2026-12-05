@@ -54,6 +54,8 @@ static uint32_t sInHead, sInCount, sOutHead, sOutCount;
 static LightLock sLock;
 static volatile int sOn;
 static int sThreadStarted;
+static Thread sNetThread;
+static volatile int sQuit;
 static LightEvent sWake;
 
 static const uint32_t GATEWAY = 0x0a000202;  /* 10.0.2.2 */
@@ -416,6 +418,7 @@ typedef struct {
     int serverEof, finSent, gameFin;
     u64 rto, started, last;
     int retries;
+    uint32_t toServer, toGame; /* (bytes, for the report at the end) */
 } Tcp;
 
 static Tcp *sTcp[TCP_MAX];
@@ -465,6 +468,13 @@ static void tcp_rst(uint32_t dip, uint16_t dport, uint16_t cport, uint32_t seq, 
 static void tcp_free(int i)
 {
     if (sTcp[i] != NULL) {
+        Tcp *t = sTcp[i];
+
+        NitroPort_Log("[net] TCP %u.%u.%u.%u:%u ended after %lu ms: %lu bytes to the server, %lu to the game%s%s",
+                      (unsigned)(t->dip >> 24), (unsigned)(t->dip >> 16) & 255, (unsigned)(t->dip >> 8) & 255,
+                      (unsigned)t->dip & 255, t->dport, (unsigned long)(osGetTime() - t->started),
+                      (unsigned long)t->toServer, (unsigned long)t->toGame, t->serverEof ? ", the server closed" : "",
+                      t->gameFin ? ", the game closed" : "");
         if (sTcp[i]->sock >= 0) {
             closesocket(sTcp[i]->sock);
         }
@@ -506,6 +516,7 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
     }
     if (flags & 0x04) { /* RST */
         if (t != NULL) {
+            NitroPort_Log("[net] the game reset the connection");
             tcp_free(slot);
         }
         return;
@@ -621,6 +632,7 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
 
         if (n > 0) {
             t->rcvNxt += (uint32_t)n;
+            t->toServer += (uint32_t)n;
         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
             tcp_abort(slot, "send failed");
             return;
@@ -695,6 +707,7 @@ static int tcp_poll(void)
 
             if (n > 0) {
                 t->bufLen += (uint32_t)n;
+                t->toGame += (uint32_t)n;
                 busy = 1;
             } else if (n == 0) {
                 t->serverEof = 1;
@@ -864,13 +877,16 @@ static void net_thread(void *arg)
         Frame f;
         int busy = 0, i;
 
-        if (!sOn) {
+        if (!sOn || sQuit) {
             /* (the game left the access point: its connections end) */
             for (i = 0; i < TCP_MAX; i++) {
                 tcp_free(i);
             }
             for (i = 0; i < UDP_MAX; i++) {
                 udp_close(&sUdp[i]);
+            }
+            if (sQuit) {
+                return;
             }
             LightEvent_WaitTimeout(&sWake, 100000000LL);
             continue;
@@ -918,7 +934,8 @@ void NitroPort_NetStart(const uint8_t stationMac[6], const uint8_t apMac[6])
          * always, waking every 2 ms while there's traffic. On the system
          * core, core 1, the app's small share of it held each packet for
          * seconds: the game's DNS answers came after it had given up) */
-        if (threadCreate(net_thread, NULL, 64 * 1024, prio - 1, -2, true) == NULL) {
+        sNetThread = threadCreate(net_thread, NULL, 64 * 1024, prio - 1, -2, false);
+        if (sNetThread == NULL) {
             NitroPort_Log("[net] no thread for the network");
             return;
         }
@@ -930,6 +947,17 @@ void NitroPort_NetStart(const uint8_t stationMac[6], const uint8_t apMac[6])
     sOn = 1;
     LightEvent_Signal(&sWake);
     NitroPort_Log("[net] the access point's network is on");
+}
+
+/* The program closing: the thread closes its sockets and ends before exit() closes the socket service under it */
+void NitroPort_NetShutdown(void)
+{
+    if (sThreadStarted) {
+        sQuit = 1;
+        LightEvent_Signal(&sWake);
+        threadJoin(sNetThread, 500000000ULL);
+        sThreadStarted = 0;
+    }
 }
 
 void NitroPort_NetStop(void)

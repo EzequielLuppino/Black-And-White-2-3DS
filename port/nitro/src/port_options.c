@@ -106,8 +106,9 @@ static int Write(const char *path)
     fprintf(f, "\n# Your own Black 2 or White 2 (USA) game file, its path on the SD card. Chosen in the\n"
                "# game's file browser at the start; delete the path to choose again.\n"
                "game_file %s\n", sGameFile);
-    fprintf(f, "\n# The DNS server of the game's Wi-Fi connection (Nintendo WFC): Kaeru WFC's, the community's\n"
-               "# replacement, unless you choose another.\n"
+    fprintf(f, "\n# The DNS server of the game's Wi-Fi connection (Nintendo WFC), an IPv4 address. It sends the\n"
+               "# game's Nintendo server names to a community replacement's servers. The default,\n"
+               "# 178.62.43.212, is Kaeru WFC's; another service's DNS address works the same way.\n"
                "wfc_dns %s\n", sWfcDns);
     for (i = 0; i < NITRO_OPT_COUNT; i++) {
         fprintf(f, "\n# %s\n%s %d\n", sDefs[i].about, sDefs[i].name, sValue[i]);
@@ -129,7 +130,7 @@ int NitroPort_OptionsLoad(const char *path)
 {
     char line[640];
     FILE *f;
-    int i, read = 0, seen[NITRO_OPT_COUNT] = { 0 }, missing = 0;
+    int i, read = 0, seen[NITRO_OPT_COUNT] = { 0 }, missing = 0, seenGame = 0, seenDns = 0;
 
     Ready();
     snprintf(sPath, sizeof(sPath), "%s", path);
@@ -156,13 +157,18 @@ int NitroPort_OptionsLoad(const char *path)
                 *--e = '\0';
             }
             snprintf(sGameFile, sizeof(sGameFile), "%s", v);
+            seenGame = 1;
             NitroPort_Log("[options] game_file %s", sGameFile[0] ? sGameFile : "(none)");
             continue;
         }
         if (hash != NULL) {
             *hash = '\0';
         }
-        if (sscanf(line, "wfc_dns %31s", sWfcDns) == 1) {
+        if (sscanf(line, "%63s", name) == 1 && strcmp(name, "wfc_dns") == 0) {
+            /* (an empty value keeps the default, written back in the file) */
+            if (sscanf(line, "wfc_dns %31s", sWfcDns) == 1) {
+                seenDns = 1;
+            }
             NitroPort_Log("[options] wfc_dns %s", sWfcDns);
             continue;
         }
@@ -178,17 +184,19 @@ int NitroPort_OptionsLoad(const char *path)
             }
         }
         if (i == NITRO_OPT_COUNT) {
-            NitroPort_Log("[options] %s: no setting called %s", path, name);
+            NitroPort_Log("[options] %s: no setting called %s (left out when it's written again)", path, name);
+            missing = 1;
         }
     }
     fclose(f);
     read = 1;
     sDirty = 0;
-    /* (a setting the file hasn't, one newer than it: written again with it,
-     * the others as they were) */
+    /* (a setting the file hasn't, one newer than it, or one it has that's
+     * gone: written again with each setting, the others as they were) */
     for (i = 0; i < NITRO_OPT_COUNT; i++) {
         missing |= !seen[i];
     }
+    missing |= !seenGame || !seenDns;
     if (missing) {
         NitroPort_Log("[options] %s written again with the settings it hadn't (%s)", path,
                       Write(path) ? "done" : "couldn't");

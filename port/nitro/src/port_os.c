@@ -317,6 +317,9 @@ void NitroPort_SpendDsTime(u64 cycles)
 
 /* ----------------------------------------------------------- OS_Terminate */
 
+/* Where the game called OS_Terminate from, for the report */
+void *NitroPort_TerminateCaller;
+
 __attribute__((weak, noreturn)) void NitroPort_Terminate(void)
 {
     NitroPort_Log("[nitro] OS_Terminate: the game stopped itself");
@@ -328,6 +331,7 @@ void OS_Terminate(void)
 {
     /* The DS stops here for good (interrupts off, halted). The port tells
      * the main program, which reports it. */
+    NitroPort_TerminateCaller = __builtin_return_address(0);
     (void)OS_DisableInterrupts();
     NitroPort_Terminate();
 }
@@ -343,6 +347,7 @@ void OS_Halt(void)
 // with a report, since a halted program can't be told from a hung one.
 void OSi_TerminateCore(void)
 {
+    NitroPort_TerminateCaller = __builtin_return_address(0);
     NitroPort_Terminate();
 }
 
