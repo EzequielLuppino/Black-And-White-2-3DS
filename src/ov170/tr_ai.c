@@ -996,7 +996,16 @@ void CheckMove(VM *vm, TrAIContext *wk, u32 op) {
 // The list is 32-bit values, stored as 16-bit halves, and ends with 0xffffffff
 BOOL AIIfResultInList(VM *vm, void *work) {
     TrAIContext *wk = work;
+#if defined(SDK_PORT_3DS)
+    /* (the offset counts from after itself, as the DS's code reads it: in
+     * "vm->pc + VM_Read32(vm)" GCC may load vm->pc before VM_Read32 moves it,
+     * 4 bytes early, and the AI's script ran off into memory: every trainer
+     * battle waited for the AI's move for ever) */
+    s32 listOffset = (s32)VM_Read32(vm);
+    const u16 *list = (const u16 *)(vm->pc + listOffset);
+#else
     const u16 *list = (const u16 *)(vm->pc + (s32)VM_Read32(vm));
+#endif
     s32 offset = VM_Read32(vm);
     s32 i = 0;
     u32 value;
@@ -1014,7 +1023,16 @@ BOOL AIIfResultInList(VM *vm, void *work) {
 
 BOOL AIIfResultNotInList(VM *vm, void *work) {
     TrAIContext *wk = work;
+#if defined(SDK_PORT_3DS)
+    /* (the offset counts from after itself, as the DS's code reads it: in
+     * "vm->pc + VM_Read32(vm)" GCC may load vm->pc before VM_Read32 moves it,
+     * 4 bytes early, and the AI's script ran off into memory: every trainer
+     * battle waited for the AI's move for ever) */
+    s32 listOffset = (s32)VM_Read32(vm);
+    const u16 *list = (const u16 *)(vm->pc + listOffset);
+#else
     const u16 *list = (const u16 *)(vm->pc + (s32)VM_Read32(vm));
+#endif
     s32 offset = VM_Read32(vm);
     s32 i = 0;
     u32 value;
@@ -2066,7 +2084,16 @@ BOOL AIJumpByMoveEffect(VM *vm, void *work) {
     TrAIContext *wk = work;
     u32 mode = VM_Read32(vm);
     s32 max = VM_Read32(vm);
+#if defined(SDK_PORT_3DS)
+    /* (the offset counts from after itself, as the DS's code reads it: in
+     * "vm->pc + VM_Read32(vm)" GCC may load vm->pc before VM_Read32 moves it,
+     * 4 bytes early, and the AI's script ran off into memory: every trainer
+     * battle waited for the AI's move for ever) */
+    s32 tableOffset = (s32)VM_Read32(vm);
+    const u16 *table = (const u16 *)(vm->pc + tableOffset);
+#else
     const u16 *table = (const u16 *)(vm->pc + (s32)VM_Read32(vm));
+#endif
     int index;
     BOOL end = FALSE;
 
