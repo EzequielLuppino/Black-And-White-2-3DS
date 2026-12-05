@@ -289,9 +289,16 @@ void GFL_HeapDumpOnFailure(HeapID heapId) {
     GFL_HeapGetFreeSizeCore(heapId);
     GFL_HeapGetHighestAllocatableSize(heapId);
     GFL_HeapGetAllocationCount(heapId);
+#if defined(SDK_PORT_3DS)
+    // The port: neither exit nor the walk between them. The DS's exit (MSL's) returns, a DS having no process to
+    // end, and the walk only fills the debug dump's record, which nothing reads; the 3DS's exit ends the program,
+    // and from the game's thread mid-frame it froze or crashed the console: the C-Gear's beacon search calls this
+    // each time it starts (2026-12-05)
+#else
     exit(1);
     NNS_FndVisitAllocatedForExpHeap(GFL_HeapGetValidHeapBase(heapId), GFL_HeapDumpProc, 0);
     exit(0);
+#endif
 }
 
 void GFL_HeapDTCMInit(u32 size) {

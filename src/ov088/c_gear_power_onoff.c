@@ -203,13 +203,7 @@ CGearPowerOnOff *CGearPowerOnOff_Create(FieldSubscreen *subscreen, GameSystem *g
     work->heapId = heapId;
     CGearPowerOnOff_Init(work, heapId);
 
-#if defined(SDK_PORT_3DS)
-    // The port: the C-Gear can't be switched on yet (game_data.c's GameData_IsCGearOn): the game's own message that
-    // wireless can't be used
-    if (TRUE) {
-#else
     if (!isWirelessEnabled()) {
-#endif
         work->mode = MODE_NO_WIRELESS;
     } else if (GSYS_IsCGearOn(gsys) == TRUE) {
         work->mode = MODE_POWER_OFF;

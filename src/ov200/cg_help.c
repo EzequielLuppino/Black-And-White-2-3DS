@@ -416,7 +416,13 @@ static void CGHelp_InitText(CGHelp *help) {
     help->quitButton = AppTaskMenuWin_Create(help->taskMenuRes, &item, 22, 21, 10, help->heapId);
     GFL_StrBufFree(item.str);
     AppTaskMenuWin_ClearScreen(help->previousButton);
+#if defined(SDK_PORT_3DS)
+    // (the port: the sub screen's BG palette where the port keeps it; at the DS's own address the write faulted and
+    // the help screen took the console down, 2026-12-05)
+    *(vu16 *)(HW_DB_BG_PLTT + 0x1e2) = 0;
+#else
     *(vu16 *)0x050005e2 = 0;
+#endif
 }
 
 static void CGHelp_FreeText(CGHelp *help) {

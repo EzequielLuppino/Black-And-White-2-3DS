@@ -5181,6 +5181,21 @@ static void StallWatchMain(void *arg)
                 NitroPort_SoundAlarmDump();
                 CoreWatchReport("the stall's");
             }
+            {
+                /* (300 ms: the threads' stacks scanned too, where the game's
+                 * code is; a loop in it starved the console before the 3 s
+                 * report, the C-Gear's help screen, 2026-12-05) */
+                static u64 toldDump;
+                static int dumps;
+
+                if (hook != 0 && hook != toldDump && now - hook > SYSCLOCK_ARM11 / 3 && dumps < 10) {
+                    toldDump = hook;
+                    dumps++;
+                    NitroPort_Log("[stall] 300 ms in one frame (frame %lu): the stacks", (unsigned long)sFrame);
+                    NitroPort_ThreadDump();
+                    LogFlush();
+                }
+            }
         }
         {
             /* (the game inside one frame for 3 s: frozen. Where its threads
@@ -5682,7 +5697,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-gts)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-cgear)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */

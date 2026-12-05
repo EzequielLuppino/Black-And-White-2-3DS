@@ -648,12 +648,6 @@ void GameData_SetBeaconNetID(GameData *gameData, u32 netId) {
 }
 
 BOOL GameData_IsCGearOn(GameData *gameData) {
-#if defined(SDK_PORT_3DS)
-    // The port: the C-Gear stays off. Its wireless and infrared aren't there yet (no console-to-console link), and
-    // switching it on froze or crashed the 3DS, 2026-12-05. The save keeps the player's choice for when they are.
-    (void)gameData;
-    return FALSE;
-#endif
     if (Config_GetCGearOn(gameData->config) == 1) {
         return TRUE;
     }
