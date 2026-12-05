@@ -97,6 +97,118 @@ static unsigned char sImage[SAVE_BYTES];
 static u32 sPendingLo = SAVE_BYTES, sPendingHi;   /* changed, not in the file yet */
 static u32 sFileWrites;
 
+static BOOL store(u32 offset, u32 length);
+
+/* ------------------------------------------------- the older ports' saves */
+
+/* The port's builds before 2026-12-05 laid six of the save's blocks out with
+ * GCC's 8-byte alignment of 64-bit numbers, padding the DS's layout hasn't:
+ * a 4-byte gap before a 64-bit field, or at a struct's end. Such a save,
+ * whole in that layout, has the gaps taken out here (both copies), with its
+ * blocks' footers, the checksum table and the save's footer made again; the
+ * file as it was is kept beside it. Offsets are each block's own. */
+#define SAVE_COPY_BYTES 0x26000
+#define SAVE_FOOTER_END 0x25fa4             /* (the save's size: its footer ends there) */
+#define SAVE_CRCS (SAVE_FOOTER_END - 0x10 - 74 * 2)
+
+static const struct {
+    u16 block;
+    u32 offset, oldSize;
+    u16 gaps[3];                            /* (0: none) */
+} sLayoutFix[] = {
+    { 33, 0x1c100, 1632, { 1572, 1628, 0 } }, /* the time signature (badges) */
+    { 37, 0x1d900, 104, { 52, 76, 100 } },    /* the adventure's times */
+    { 50, 0x20d00, 472, { 460, 0, 0 } },      /* the day care */
+    { 52, 0x21100, 248, { 84, 244, 0 } },     /* the trainer's game info */
+    { 53, 0x21200, 440, { 428, 0, 0 } },      /* the High Link */
+    { 59, 0x22900, 176, { 164, 0, 0 } },      /* the play records */
+};
+
+static u16 save_crc(const u8 *p, u32 n)
+{
+    u16 c = 0xFFFF;                         /* (MATH_CalcCRC16CCITT's) */
+
+    while (n--) {
+        int i;
+
+        c ^= (u16)(*p++ << 8);
+        for (i = 0; i < 8; i++) {
+            c = (c & 0x8000) ? (u16)((c << 1) ^ 0x1021) : (u16)(c << 1);
+        }
+    }
+    return c;
+}
+
+static u16 rd16le(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
+static void wr16le(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+
+/* 1: the copy at base is whole in the older layout and not in the DS's */
+static BOOL old_layout(const u8 *copy)
+{
+    u32 i;
+
+    for (i = 0; i < sizeof(sLayoutFix) / sizeof(sLayoutFix[0]); i++) {
+        const u8 *b = copy + sLayoutFix[i].offset;
+        u16 want = rd16le(copy + SAVE_CRCS + sLayoutFix[i].block * 2);
+        u32 gaps = 0, g;
+
+        for (g = 0; g < 3 && sLayoutFix[i].gaps[g] != 0; g++) {
+            gaps += 4;
+        }
+        if (rd16le(b + sLayoutFix[i].oldSize + 2) != want || save_crc(b, sLayoutFix[i].oldSize) != want) {
+            return FALSE;
+        }
+        if (rd16le(b + sLayoutFix[i].oldSize - gaps + 2) == want &&
+            save_crc(b, sLayoutFix[i].oldSize - gaps) == want) {
+            return FALSE; /* (the DS's layout fits as well: leave it) */
+        }
+    }
+    return TRUE;
+}
+
+static void fix_layout(u8 *copy)
+{
+    u32 i;
+
+    for (i = 0; i < sizeof(sLayoutFix) / sizeof(sLayoutFix[0]); i++) {
+        u8 *b = copy + sLayoutFix[i].offset;
+        u8 old[1640];
+        u32 from = 0, to = 0, g = 0, size;
+        u16 count = rd16le(b + sLayoutFix[i].oldSize);
+
+        memcpy(old, b, sLayoutFix[i].oldSize + 4);
+        while (from < sLayoutFix[i].oldSize) {
+            if (g < 3 && sLayoutFix[i].gaps[g] != 0 && from == sLayoutFix[i].gaps[g]) {
+                from += 4;
+                g++;
+                continue;
+            }
+            b[to++] = old[from++];
+        }
+        size = to;
+        memset(b + size, 0, sLayoutFix[i].oldSize + 4 - size);
+        wr16le(b + size, count);
+        wr16le(b + size + 2, save_crc(b, size));
+        wr16le(copy + SAVE_CRCS + sLayoutFix[i].block * 2, save_crc(b, size));
+    }
+    wr16le(copy + SAVE_FOOTER_END - 2, save_crc(copy + SAVE_CRCS, 74 * 2));
+}
+
+/* The older layout's save made the DS's: 1 if the image changed */
+static BOOL convert_old_save(u8 *image)
+{
+    BOOL changed = FALSE;
+    u32 copy;
+
+    for (copy = 0; copy < 2; copy++) {
+        if (old_layout(image + copy * SAVE_COPY_BYTES)) {
+            fix_layout(image + copy * SAVE_COPY_BYTES);
+            changed = TRUE;
+        }
+    }
+    return changed;
+}
+
 static void close_save(void)
 {
     if (sSave) {
@@ -125,6 +237,32 @@ static BOOL open_save(void)
         (size = ftell(sSave)) != (long)SAVE_BYTES) goto invalid;
     if (fseek(sSave, 0, SEEK_SET) != 0 ||
         fread(sImage, 1, SAVE_BYTES, sSave) != SAVE_BYTES) goto invalid;
+    {
+        static u8 sOriginal[SAVE_BYTES];
+
+        memcpy(sOriginal, sImage, SAVE_BYTES);
+        if (convert_old_save(sImage)) {
+            /* (the file as it was, beside it; then the DS's layout in it) */
+            char keep[512];
+            FILE *f;
+
+            snprintf(keep, sizeof(keep), "%s.old-layout", sSavePath);
+            f = fopen(keep, "wb");
+            if (f == NULL || fwrite(sOriginal, 1, SAVE_BYTES, f) != SAVE_BYTES || fclose(f) != 0) {
+                if (f != NULL) {
+                    fclose(f);
+                }
+                NitroPort_Log("[card] the save is in the older ports' layout, but %s can't be written: left as it is",
+                              keep);
+                memcpy(sImage, sOriginal, SAVE_BYTES);
+            } else if (!store(0, SAVE_BYTES)) {
+                NitroPort_Log("[card] the save couldn't be converted to the DS's layout");
+            } else {
+                NitroPort_Log("[card] the save converted from the older ports' layout to the DS's (the old one: %s)",
+                              keep);
+            }
+        }
+    }
     return TRUE;
 invalid:
     close_save();

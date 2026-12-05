@@ -405,7 +405,13 @@ static int udp_poll(void)
             /* (the answer from where the game sent: the gateway's DNS
              * answers as the gateway) */
             send_udp(u->dip, u->dport, CLIENT, u->cport, buf, (uint32_t)n);
-        } else if (now - u->last > 60000) {
+            if (u->dport == 53) {
+                /* (a lookup is one question and its answer: the socket goes
+                 * at once, the 3DS's are few, 2026-12-05: the GTS's lookups
+                 * left none for its validation server's connection) */
+                udp_close(u);
+            }
+        } else if (now - u->last > 15000) {
             udp_close(u);
         }
     }
@@ -587,6 +593,21 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
         }
         t->started = t->last = osGetTime();
         t->sock = socket(AF_INET, SOCK_STREAM, 0);
+        if (t->sock < 0) {
+            /* (the 3DS's sockets all taken: the UDP ones idle for a second
+             * let go, and once more) */
+            u64 now = osGetTime();
+            int k, freed = 0;
+
+            for (k = 0; k < UDP_MAX; k++) {
+                if (sUdp[k].used && now - sUdp[k].last > 1000) {
+                    udp_close(&sUdp[k]);
+                    freed++;
+                }
+            }
+            NitroPort_Log("[net] no socket for a TCP connection (errno %d): %d idle UDP ones let go", errno, freed);
+            t->sock = socket(AF_INET, SOCK_STREAM, 0);
+        }
         if (t->sock < 0) {
             tcp_abort(i, "no socket");
             return;

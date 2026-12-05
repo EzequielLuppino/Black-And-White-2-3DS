@@ -727,6 +727,16 @@ static void rcv_certificate(CPSSslConnection *ctx, const u8 *body) {
         }
         result = auth_cert(ctx);
         if (index == 0 && ctx->hostname != NULL) {
+#if defined(SDK_PORT_3DS)
+            // (the port: a certificate of the player's own server's authority, wfc-ca.txt, is that server's for
+            // any name, the DS's hello naming none: one certificate can't cover both nas.nintendowifi.net and
+            // pkvldtprod.nintendo.co.jp, a wildcard standing for one label)
+            extern void *NitroPort_WfcCa(void);
+            CPSCaInfo *own = (CPSCaInfo *)NitroPort_WfcCa();
+
+            if (own != NULL && strcmp(own->dn, ctx->issuer) == 0) {
+            } else
+#endif
             if (compare_fqdn(ctx->hostname, ctx->common_name) != 0) {
                 result |= CPS_CERT_BADSERVER;
             }

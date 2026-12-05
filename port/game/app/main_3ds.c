@@ -200,6 +200,42 @@ void NitroPort_Log(const char *fmt, ...)
         sLogTotal += strlen(fmt) + 16;
     }
 #endif
+    {
+        /* (PORT_LOG_SYNC=1 in env.txt: each line on the SD card at once, the
+         * statistics left out, for a crash that takes the whole console) */
+        static int sSync;
+
+        if (!sSync) {
+            /* (asked again until env.txt is read: the first lines come before it) */
+            sSync = getenv("PORT_LOG_SYNC") != NULL && atoi(getenv("PORT_LOG_SYNC")) != 0;
+        }
+        if (sSync) {
+            static const char *const kStats[] = {
+                "[present]", "[probe]", "[pak]", "[audio]", "[perf]", "[mid]", "[gx3dwait]", "[gpuflow]",
+                "[2dfx]", "[gx3d]", "[flight]", "[swimg]", "[2dregs]", "[2dstage]", "[batches]", "[arc]",
+                "[gputime]", "[gputhread]", "[slow]", "[gf]", "[gfgap]", "[wide]", "[order]", "[gxshade]", "[pprep", "[pica] drawn", "[pica] scene", "[pica] vramcnt",
+                "[gxlite]",
+            };
+            size_t k;
+
+            for (k = 0; k < sizeof(kStats) / sizeof(kStats[0]); k++) {
+                if (strncmp(fmt, kStats[k], strlen(kStats[k])) == 0) {
+                    return;
+                }
+            }
+            LightLock_Lock(&sLogLock);
+            va_start(args, fmt);
+            if (sLog != NULL) {
+                vfprintf(sLog, fmt, args);
+                fputc('\n', sLog);
+                fflush(sLog);
+                fsync(fileno(sLog));
+            }
+            va_end(args);
+            LightLock_Unlock(&sLogLock);
+            return;
+        }
+    }
     LightLock_Lock(&sLogLock);
     va_start(args, fmt);
     if (sLog != NULL) {
@@ -5646,7 +5682,7 @@ int main(int argc, char **argv)
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
-    NitroPort_Log("[pokebw2] main (build 2026-12-05-wfc-local)");
+    NitroPort_Log("[pokebw2] main (build 2026-12-05-gts)");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */

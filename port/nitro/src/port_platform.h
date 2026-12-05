@@ -39,7 +39,9 @@ void NitroPortPlatform_ExitThread(void) __attribute__((noreturn));
  * has 32 threads at most, and the Wi-Fi stack alone starts more than ten SDK
  * threads (2026-12-05). A new fiber runs entry(arg) on a stack of its own at
  * its first switch; entry must never return. */
+#ifndef NITRO_PORT_FIBERS
 #define NITRO_PORT_FIBERS 1
+#endif
 typedef struct NitroPortFiber NitroPortFiber;
 
 /* The calling thread's own fiber (no stack of its own: the thread's) */

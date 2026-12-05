@@ -23,6 +23,7 @@
  */
 
 #include <nitro.h>
+#include <stdlib.h>
 #include <nitro_port.h>
 
 static BOOL sInitialized;
@@ -123,6 +124,26 @@ int PXI_SendWordByFifo(int fifotag, u32 data, BOOL err)
 {
     if (fifotag < 0 || fifotag >= PXI_MAX_FIFO_TAG) {
         return PXI_FIFO_FAIL_SEND_ERR;
+    }
+    {
+        /* (PORT_PXI_TRACE=1 in env.txt: each request but the sound's, and
+         * its end, in the log; with PORT_LOG_SYNC, the last a crash leaves) */
+        static int sTrace;
+
+        if (!sTrace) {
+            const char *v = getenv("PORT_PXI_TRACE");
+
+            sTrace = v != NULL && atoi(v) != 0;
+        }
+        if (sTrace && fifotag != PXI_FIFO_TAG_SOUND) {
+            NitroPort_Log("[pxi] %s: %08lx%s", sTagNames[fifotag] ? sTagNames[fifotag] : "?", (unsigned long)data,
+                          err ? " (err)" : "");
+            if (sArm7Handlers[fifotag]) {
+                sArm7Handlers[fifotag](fifotag, data, err);
+                NitroPort_Log("[pxi]   done");
+                return PXI_FIFO_SUCCESS;
+            }
+        }
     }
     if (sArm7Handlers[fifotag]) {
         sArm7Handlers[fifotag](fifotag, data, err);

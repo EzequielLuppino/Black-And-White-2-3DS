@@ -47,6 +47,7 @@
  */
 #ifdef __3DS__
 #include "port_pica.h"
+#include "port_gsp_guard.h"
 #include <nitro_port_lowermenu.h>
 #include <nitro_port_upscale.h>
 #include <math.h>

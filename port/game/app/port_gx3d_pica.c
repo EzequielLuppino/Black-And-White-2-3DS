@@ -27,6 +27,7 @@
  */
 #ifdef __3DS__
 #include "port_pica.h"
+#include "port_gsp_guard.h"
 #include "port_osd.h"
 #include "port_lowermenu.h"
 #include <nitro_port_gx3d_texture.h>
@@ -46,13 +47,32 @@ void NitroPort_Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* The CPU cache flushed and invalidated by the kernel itself: through
  * the GPU's service (GSPGPU_FlushDataCache, a request to a system module)
  * a 128 KB flush took 1.8 ms on the New 3DS, the kernel's 0.35 ms. */
-static inline void pica_flush(const void *p,u32 n)
+/* (the kernel faults on a range not wholly mapped, and that crashes the
+ * console, 2026-12-05: each range is asked of the kernel first, and one
+ * that isn't mapped is reported with who asked and left alone) */
+static int range_mapped(const void *p,u32 n,const void *caller)
 {
-    svcFlushProcessDataCache(CUR_PROCESS_HANDLE,(u32)p,n);
+    u32 at=(u32)p,end=(u32)p+n;
+    while(at<end){
+        MemInfo info;
+        PageInfo page;
+        if(R_FAILED(svcQueryMemory(&info,&page,at))||info.state==MEMSTATE_FREE||info.perm==0){
+            static int sReported;
+            if(sReported++<16)NitroPort_Log("[pica] a flush of %08lx+%lx skipped: %08lx isn't mapped (asked from %p)",
+                (unsigned long)(u32)p,(unsigned long)n,(unsigned long)at,caller);
+            return 0;
+        }
+        at=info.base_addr+info.size;
+    }
+    return 1;
 }
-static inline void pica_invalidate(const void *p,u32 n)
+static __attribute__((noinline)) void pica_flush(const void *p,u32 n)
 {
-    svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE,(u32)p,n);
+    if(range_mapped(p,n,__builtin_return_address(0)))svcFlushProcessDataCache(CUR_PROCESS_HANDLE,(u32)p,n);
+}
+static __attribute__((noinline)) void pica_invalidate(const void *p,u32 n)
+{
+    if(range_mapped(p,n,__builtin_return_address(0)))svcInvalidateProcessDataCache(CUR_PROCESS_HANDLE,(u32)p,n);
 }
 /* Tiled PICA RGBA8 -> CPU-linear RGBA8, same orientation and dimensions.
  * Out-of-band readback uses no screen render target or framebuffers. */
@@ -1990,6 +2010,7 @@ static void timed_flush(const void *p,u32 n)
 {
     u64 t0=svcGetSystemTick();
     /* (the kernel's flush, without a request to the GPU's service) */
+    if(!range_mapped(p,n,__builtin_return_address(0))){present_op(0,t0);return;}
     if(sPresentAsync)svcFlushProcessDataCache(CUR_PROCESS_HANDLE,(u32)p,n);
     else GSPGPU_FlushDataCache(p,n);
     present_op(0,t0);

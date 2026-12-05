@@ -11,10 +11,21 @@ typedef signed int s32;
 typedef unsigned long u32;
 typedef signed long s32;
 #endif
+#if defined(SDK_PORT_3DS)
+// The port: aligned to 4 bytes as on the DS (MWCC), where GCC's ARM ABI gives 8. With 8, the save's structs got
+// padding the DS's don't have, which moved six blocks' checksums: the DS's saves and the port's didn't fit each
+// other. The port converts its older saves (port_card.c)
+typedef unsigned long long u64 __attribute__((aligned(4)));
+#else
 typedef unsigned long long u64;
+#endif
 typedef signed char s8;
 typedef signed short s16;
+#if defined(SDK_PORT_3DS)
+typedef signed long long s64 __attribute__((aligned(4)));
+#else
 typedef signed long long s64;
+#endif
 
 typedef volatile u8 vu8;
 typedef volatile u16 vu16;

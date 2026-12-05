@@ -33,7 +33,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The names sent to this machine; anything else is looked up upstream
-OUR_SUFFIXES = (".nintendowifi.net", ".gamespy.com", ".gs.nintendowifi.net", "nintendowifi.net", "gamespy.com")
+OUR_SUFFIXES = (".nintendowifi.net", ".gamespy.com", ".gs.nintendowifi.net", "nintendowifi.net", "gamespy.com",
+                "pkvldtprod.nintendo.co.jp")
 UPSTREAM_DNS = ("1.1.1.1", 53)
 
 # The emulator's HTTP servers, by host name (the rest go to the NAS)
@@ -275,7 +276,218 @@ class HttpFront(socketserver.BaseRequestHandler):
             c.sendall(b"HTTP/1.0 200 OK\r\nContent-type: text/html\r\nX-Organization: Nintendo\r\n"
                       b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(CONNTEST_BODY) + CONNTEST_BODY)
             return
+        path = line.split(" ")[1] if line.count(" ") >= 2 else ""
+        if host.startswith("pkvldtprod."):
+            c.sendall(validate(head, lambda: c.recv(16384)))
+            return
+        if host.startswith("gamestats") and path.startswith("/syachi2ds/web/"):
+            Gts.serve(c, head)
+            return
         forward(head, BACKENDS.get(host, NAS_PORT), lambda: c.recv(16384), c.sendall)
+
+
+# ------------------------------------------------------------------ the Pokemon validation server
+
+def validate(head, recv):
+    """pkvldtprod: the Pokemon a game offers (the GTS, Random Matchup) checked before it sends them, as the games
+    asked Nintendo's validation server. The request: the game's token, a NUL, a 2-byte kind, then the Pokemon of 220
+    bytes each; the answer: 0 (the party is valid), a 0 word for each Pokemon, then 128 bytes of signature, which the
+    game passes on to the GTS unchecked. Here every Pokemon is accepted, as Pokemon Classic Network's server does."""
+    length = 0
+    for h in head.split(b"\r\n"):
+        if h.lower().startswith(b"content-length:"):
+            length = int(h.split(b":")[1])
+    body = head.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in head else b""
+    while len(body) < length:
+        d = recv()
+        if not d:
+            break
+        body += d
+    nul = body.find(b"\x00")
+    kind = struct.unpack("<H", body[nul + 1:nul + 3])[0] if nul >= 0 and len(body) >= nul + 3 else 0
+    count = (len(body) - nul - 3) // 220 if kind in (0x0000, 0x0100) and nul >= 0 else 6
+    out = b"\x00" + b"\x00\x00\x00\x00" * max(count, 0) + b"local wfc: valid".ljust(128, b"\x00")
+    log(f"PKV  kind {kind:#06x}: {count} Pokemon, all valid")
+    return (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+            % len(out) + out)
+
+
+# ------------------------------------------------------------------ the GTS (Black/White and Black 2/White 2)
+
+class Gts:
+    """The Global Trade Station of the fifth generation's games (their game stats name: syachi2ds), after the
+    protocol as Pokemon Classic Network's server (pkmn-classic-framework) answers it: a request is first answered
+    with a token; the game sends it again with the token's hash and its data in URL-safe base64 (a checksum, then
+    the player's id, a length and the payload); an answer is its bytes and the SHA-1 of the salt, their base64 and
+    the salt. A record is 296 bytes: the Pokemon (0xEC bytes), species 0xEC, gender 0xEE, level 0xEF, the species,
+    gender and levels asked for 0xF0-0xF4, the deposit and trade times 0xF8 and 0x100, the depositor's id 0x108, the
+    traded flag 0x123. Deposits are kept in a file across runs."""
+
+    SALT = b"HZEdGCzcGGLvguqUEKQN"
+    lock = threading.Lock()
+    path = None
+    deposits = {}      # pid -> {"record": hex}
+    pending = {}       # pid -> ("post", record) or ("exchange", upload, target pid)
+    last_search = {}   # pid -> time
+
+    @classmethod
+    def load(cls, d):
+        import json
+        cls.path = os.path.join(d, "gts.json")
+        if os.path.exists(cls.path):
+            with open(cls.path) as f:
+                cls.deposits = {int(k): v for k, v in json.load(f).items()}
+
+    @classmethod
+    def save(cls):
+        import json
+        with open(cls.path + ".new", "w") as f:
+            json.dump({str(k): v for k, v in cls.deposits.items()}, f)
+        os.replace(cls.path + ".new", cls.path)
+
+    @staticmethod
+    def stamp(t=None):
+        t = time.gmtime(t if t is not None else time.time())
+        return struct.pack("<Q", t.tm_year << 48 | t.tm_mon << 40 | t.tm_mday << 32 | t.tm_hour << 24 |
+                           t.tm_min << 16 | t.tm_sec << 8)
+
+    @classmethod
+    def answer(cls, conn, body, status=200):
+        if status == 200:
+            body = body + hashlib.sha1(cls.SALT + Gts.b64(body) + cls.SALT).hexdigest().encode()
+        conn.sendall(b"HTTP/1.1 %d %s\r\nContent-Type: text/html\r\nServer: Microsoft-IIS/6.0\r\n"
+                     b"Connection: close\r\nContent-Length: %d\r\n\r\n" % (status, b"OK" if status == 200 else b"Error",
+                                                                        len(body)) + body)
+
+    @staticmethod
+    def b64(data):
+        import base64
+        return base64.b64encode(data).replace(b"+", b"-").replace(b"/", b"_")
+
+    @classmethod
+    def serve(cls, conn, head):
+        import base64
+        import urllib.parse
+        line = head.split(b"\r\n", 1)[0].decode(errors="replace")
+        method, target = line.split(" ")[:2]
+        url, _, query = target.partition("?")
+        if method == "POST":
+            length = 0
+            for h in head.split(b"\r\n"):
+                if h.lower().startswith(b"content-length:"):
+                    length = int(h.split(b":")[1])
+            body = head.split(b"\r\n\r\n", 1)[1]
+            while len(body) < length:
+                body += conn.recv(4096)
+            query = body.decode(errors="replace")
+        form = urllib.parse.parse_qs(query)
+        pid = int(form.get("pid", ["0"])[0])
+        if "data" not in form and "hash" not in form:
+            # (the token the game hashes with the salt; any will do here)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: 32\r\n\r\n" +
+                         secrets.token_hex(16).encode())
+            return
+        raw = base64.b64decode(form["data"][0].replace("-", "+").replace("_", "/") + "==")
+        data = raw[4:]  # (the checksum; the GTS's requests aren't encrypted)
+        payload = data[8:8 + struct.unpack("<I", data[4:8])[0]] if len(data) >= 8 else b""
+        with cls.lock:
+            status, out = cls.op(url, pid, payload)
+        log(f"GTS  {url.rsplit('/', 1)[-1]} pid {pid}: {len(payload)} bytes in, "
+            f"{out[:2].hex() if len(out) <= 2 else f'{len(out)} bytes'} out")
+        cls.answer(conn, out, status)
+
+    @classmethod
+    def op(cls, url, pid, req):
+        name = url.rsplit("/", 1)[-1]
+        mine = cls.deposits.get(pid)
+        rec = bytes.fromhex(mine["record"]) if mine else None
+        if name == "setProfile.asp":
+            return 200, b"\x00" * 8
+        if name == "info.asp":
+            return 200, b"\x01\x00"
+        if name == "result.asp":
+            if rec is None:
+                return 200, b"\x05\x00"
+            return 200, rec if rec[0x123] else b"\x04\x00"
+        if name == "get.asp":
+            return 200, rec if rec is not None else b"\x05\x00"
+        if name == "delete.asp":  # (the traded one taken out)
+            if rec is None or not rec[0x123]:
+                return 200, b"\x05\x00"
+            del cls.deposits[pid]
+            cls.save()
+            return 200, b"\x01\x00"
+        if name == "return.asp":  # (one's own taken back)
+            if rec is None or rec[0x123] or any(p[0] == "exchange" and p[2] == pid for p in cls.pending.values()):
+                return 200, b"\x02\x00"
+            del cls.deposits[pid]
+            cls.save()
+            return 200, b"\x01\x00"
+        if name == "post.asp":
+            if len(req) != 432:
+                return 400, b"Bad request"
+            if rec is not None:
+                return 200, b"\x0e\x00"
+            r = bytearray(req[:296])
+            r[0xF8:0x100] = cls.stamp()
+            r[0x100:0x108] = b"\x00" * 8
+            r[0x108:0x10C] = struct.pack("<i", pid)
+            r[0x123] = 0
+            cls.pending[pid] = ("post", bytes(r))
+            return 200, b"\x01\x00"
+        if name == "post_finish.asp":
+            p = cls.pending.pop(pid, None)
+            if p is None or p[0] != "post":
+                return 200, b"\x02\x00"
+            cls.deposits[pid] = {"record": p[1].hex(), "when": time.time()}
+            cls.save()
+            return 200, b"\x01\x00"
+        if name == "search.asp":
+            if len(req) < 7:
+                return 400, b"Bad request"
+            species, gender, lo, hi, count = struct.unpack("<H", req[:2])[0], req[2], req[3], req[4], min(req[6], 7)
+            out = b"\x01\x00"
+            for other, d in cls.deposits.items():
+                r = bytes.fromhex(d["record"])
+                if count <= 0:
+                    break
+                if other == pid or r[0x123] or struct.unpack("<H", r[0xEC:0xEE])[0] != species:
+                    continue
+                if gender in (1, 2) and r[0xEE] != gender:
+                    continue
+                if (lo and r[0xEF] < lo) or (hi and r[0xEF] > hi):
+                    continue
+                out += r
+                count -= 1
+            cls.last_search[pid] = time.time()
+            return 200, out
+        if name == "exchange.asp":
+            if len(req) != 432:
+                return 400, b"Bad request"
+            target = struct.unpack("<i", req[296:300])[0]
+            d = cls.deposits.get(target)
+            if d is None or bytes.fromhex(d["record"])[0x123] or \
+                    any(p[0] == "exchange" and p[2] == target for p in cls.pending.values()):
+                return 200, b"\x02\x00"
+            cls.pending[pid] = ("exchange", req[:296], target)
+            return 200, bytes.fromhex(d["record"])
+        if name == "exchange_finish.asp":
+            p = cls.pending.pop(pid, None)
+            if p is None or p[0] != "exchange" or p[2] not in cls.deposits:
+                return 200, b"\x02\x00"
+            # (the depositor's slot now holds the Pokemon offered for it, marked traded)
+            upload, target = bytearray(p[1]), p[2]
+            old = bytes.fromhex(cls.deposits[target]["record"])
+            upload[0xF8:0x100] = old[0xF8:0x100]
+            upload[0x100:0x108] = cls.stamp()
+            upload[0x108:0x10C] = struct.pack("<i", target)
+            upload[0x123] = 1
+            cls.deposits[target] = {"record": bytes(upload).hex(), "when": time.time()}
+            cls.save()
+            return 200, b"\x01\x00"
+        if name == "info.asp" or url.endswith("/battletower/info.asp"):
+            return 200, b"\x01\x00"
+        return 404, b"This handler is not supported. (404)"
 
 
 def forward(first, port, recv, send):
@@ -487,6 +699,9 @@ class SslFront(socketserver.BaseRequestHandler):
             head += d
         host = host_of(head)
         log(f"SSL  {host} {head.split(chr(13).encode(), 1)[0].decode(errors='replace')}")
+        if host.startswith("pkvldtprod."):
+            ssl.send(validate(head, ssl.recv))
+            return
         forward(head, BACKENDS.get(host, NAS_PORT), ssl.recv, ssl.send)
 
 
@@ -518,6 +733,7 @@ def main():
         make_certs(a.dir)
     SslFront.cert = open(os.path.join(a.dir, "server.der"), "rb").read()
     SslFront.key = load_key(os.path.join(a.dir, "server.key"))
+    Gts.load(a.dir)
     ip = a.ip or my_ip()
     threading.Thread(target=dns_server, args=(53 + a.shift, ip), daemon=True).start()
     http = Server(("0.0.0.0", 80 + a.shift), HttpFront)
