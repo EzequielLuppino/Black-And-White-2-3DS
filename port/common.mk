@@ -58,6 +58,9 @@ PORT_CFLAGS := -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fno-short-enums \
                -Wno-switch -Wno-multichar -Wno-error=incompatible-pointer-types \
                -fno-builtin -fno-tree-loop-distribute-patterns \
                $(PORT_DEFINES)
+# (the sources' paths in the program, as the asserts' and the log's file
+# names, relative to the repository: no build machine's folders in it)
+PORT_CFLAGS += -ffile-prefix-map=$(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)/=
 
 # The game's overlays, from the config's delinks files: which source belongs
 # to which overlay (for renaming its data sections), and the table of their
