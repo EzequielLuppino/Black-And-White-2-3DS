@@ -37,6 +37,9 @@
 #include "pml/poke_party.h"
 #include "system/comm_player_support.h"
 #include "system/game_beacon.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 s32 ConvertConditionCode(BattleMon *mon, s32 *condition);
 
@@ -5572,6 +5575,10 @@ BOOL ServerControl_GiveExp(BtlServerFlow *flow, BattleParty *party, const BtlFlo
             BattleMon *mon = BattleParty_GetMon(party, i);
             if ((s32)GetBattleMonStat(mon, BATTLEMON_LEVEL) < 100) {
                 u32 exp = entry->exp;
+#ifdef SDK_PORT_3DS
+                // The port's cheat: the EXP multiplied
+                exp = PortCheats_MultiplyExp(exp);
+#endif
                 if (entry->boosted) {
                     message = 0x2b;
                 } else {

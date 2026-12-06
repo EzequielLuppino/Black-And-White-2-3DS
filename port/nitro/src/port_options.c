@@ -46,6 +46,8 @@ static const struct {
                                         "Cheat: no question about a nickname after a capture: 0 off, 1 on." },
     [NITRO_OPT_CHEAT_CAPTURE_EXP] = { "cheat_capture_exp", 2, 0,
                                       "Cheat: a capture gives the party EXP, as defeating the Pokemon would: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_EXP_MULTIPLIER] = { "cheat_exp_multiplier", 6, 0,
+                                         "Cheat: the EXP battles give, multiplied: 0 off, 1 x2, 2 x4, 3 x8, 4 x16, 5 x32." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

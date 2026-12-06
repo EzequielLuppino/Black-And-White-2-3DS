@@ -32,6 +32,8 @@ u32 PortCheats_ShinyRolls(u32 rolls);
 /* No nickname question after a capture; EXP for a capture. */
 BOOL PortCheats_SkipNickname(void);
 BOOL PortCheats_CaptureExp(void);
+/* The EXP a battle gives, times the multiplier (x1 when off). */
+u32 PortCheats_MultiplyExp(u32 exp);
 /* Whether the start goes straight to the saved game (on, a save there, and L
  * not held). */
 BOOL PortCheats_QuickStart(void);
@@ -46,6 +48,13 @@ BOOL PortQuickMenu_OnX(GameSystem *gsys, Field *field, GameEvent **event);
  * update. */
 void PortQuickMenu_Frame(BOOL active);
 BOOL PortQuickMenu_Active(void);
+/* Whether the player has the menu shown (opened with X, not hidden since);
+ * set by its return button too. The menu put back, when it's wanted and the
+ * lower screen is the C-Gear's again with the field free (after a save, a
+ * battle, a script): the event, or NULL. */
+BOOL PortQuickMenu_Wanted(void);
+void PortQuickMenu_SetWanted(BOOL wanted);
+GameEvent *PortQuickMenu_Restore(GameSystem *gsys, Field *field);
 /* A field menu's screen made or gone (its darkness starts afresh). */
 void PortQuickMenu_Reset(void);
 

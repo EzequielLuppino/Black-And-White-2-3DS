@@ -542,6 +542,7 @@ static GameEvent *FieldSubscreen_FieldMenu_CheckEvent(FieldSubscreen *subscreen,
         return EventFieldMenu_CreateQuick(gsys, subscreen->field, Field_GetHeapID(subscreen->field));
     case FIELD_MENU_RESULT_CANCELLED:
         FieldSubscreen_ResetReturnSubscreen(subscreen);
+        PortQuickMenu_SetWanted(FALSE);
         return EventFieldMenuReturn_Create(gsys, subscreen->field,
                                            FieldSubscreen_GetIDForChange(subscreen, FLD_SUBSCREEN_ID_DEFAULT));
     }

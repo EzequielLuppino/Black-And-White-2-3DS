@@ -1740,6 +1740,12 @@ void FieldMapControl_LoadZone(GameSystem *gsys, u16 zoneId) {
         if (subscreen != FLD_SUBSCREEN_ID_BLANK_STANDBY && subscreen != FLD_SUBSCREEN_ID_ENTRALINK &&
             subscreen != FLD_SUBSCREEN_ID_FUNFEST && subscreen != FLD_SUBSCREEN_ID_DOWSING) {
             GameData_SetLastSubscreen(gameData, FLD_SUBSCREEN_ID_DEFAULT);
+#ifdef SDK_PORT_3DS
+            // The port's quick field menu stays shown across the change
+            if (PortQuickMenu_Wanted()) {
+                GameData_SetLastSubscreen(gameData, FLD_SUBSCREEN_ID_FIELD_MENU);
+            }
+#endif
         }
     }
 

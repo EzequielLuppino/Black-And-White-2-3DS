@@ -402,6 +402,14 @@ static GameEvent *FieldEventProvider_Grid_CheckForEvent(GameSystem *gsys, Field 
         *menuOpened = TRUE;
         return EventFieldMenu_Create(gsys, field, wk.heapId);
     }
+#ifdef SDK_PORT_3DS
+    if (GFL_WipeIsFinished() && wk.idle) {
+        event = PortQuickMenu_Restore(gsys, field);
+        if (event != NULL) {
+            return event;
+        }
+    }
+#endif
     if (GFL_WipeIsFinished()) {
         event = FieldSubscreen_CheckGameEvents(Field_GetSubscreen(field), wk.idle);
         if (event != NULL) {
@@ -637,6 +645,14 @@ static GameEvent *FieldEventProvider_NoGrid_CheckForEvent(GameSystem *gsys, Fiel
 #endif
         return EventFieldMenu_Create(gsys, field, wk.heapId);
     }
+#ifdef SDK_PORT_3DS
+    if (GFL_WipeIsFinished() && wk.idle) {
+        event = PortQuickMenu_Restore(gsys, field);
+        if (event != NULL) {
+            return event;
+        }
+    }
+#endif
     event = FieldSubscreen_CheckGameEvents(Field_GetSubscreen(field), wk.idle && GFL_WipeIsFinished());
     if (event != NULL) {
         return event;

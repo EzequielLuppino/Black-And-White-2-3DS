@@ -49,6 +49,7 @@ enum {
     ROW_SHINY,
     ROW_SKIP_NICKNAME,
     ROW_CAPTURE_EXP,
+    ROW_EXP_MULTIPLIER,
     ROW_FPS_COUNTER,
     ROW_HEAL,
     ROW_MONEY,
@@ -71,6 +72,7 @@ static const struct {
     [ROW_SHINY] = { "Shiny odds 5%", NITRO_OPT_CHEAT_SHINY },
     [ROW_SKIP_NICKNAME] = { "No nickname question", NITRO_OPT_CHEAT_SKIP_NICKNAME },
     [ROW_CAPTURE_EXP] = { "EXP for captures", NITRO_OPT_CHEAT_CAPTURE_EXP },
+    [ROW_EXP_MULTIPLIER] = { "EXP multiplier", NITRO_OPT_CHEAT_EXP_MULTIPLIER },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
     [ROW_HEAL] = { "Heal the party now", -1 },
     [ROW_MONEY] = { "Money +100,000", -1 },
@@ -79,7 +81,7 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 14. */
+/* The list: from the upper screen's top left, 8 rows shown of the 15. */
 #define MENU_X 1
 #define MENU_Y 1
 #define MENU_ROWS_SHOWN 8
@@ -134,7 +136,16 @@ static void RowText(StrBuf *buf, int row)
     for (s = sRows[row].name; *s != '\0' && i < TEXT_CHARS - 8; s++) {
         line[i++] = *s;
     }
-    if (sRows[row].option >= 0) {
+    if (sRows[row].option == NITRO_OPT_CHEAT_EXP_MULTIPLIER) {
+        /* (OFF, then x2 to x32) */
+        static const char *const sFactors[] = { ": OFF", ": \xc3\x97" "2", ": \xc3\x97" "4", ": \xc3\x97" "8",
+                                                ": \xc3\x97" "16", ": \xc3\x97" "32" };
+
+        s = sFactors[NitroPort_Option(sRows[row].option)];
+        while (*s != '\0') {
+            line[i++] = *s++;
+        }
+    } else if (sRows[row].option >= 0) {
         s = NitroPort_Option(sRows[row].option) ? ": ON" : ": OFF";
         while (*s != '\0') {
             line[i++] = *s++;
@@ -183,7 +194,12 @@ static void Toggle(CheatMenuWork *work, int row)
 {
     int option = sRows[row].option;
 
-    NitroPort_OptionSet(option, !NitroPort_Option(option));
+    if (option == NITRO_OPT_CHEAT_EXP_MULTIPLIER) {
+        /* (the next factor, OFF after x32) */
+        NitroPort_OptionSet(option, (NitroPort_Option(option) + 1) % 6);
+    } else {
+        NitroPort_OptionSet(option, !NitroPort_Option(option));
+    }
     NitroPort_Log("[cheats] %s %d", sRows[row].name, NitroPort_Option(option));
     if (option == NITRO_OPT_FPS_COUNTER) {
         PortOsd_SetFps(NitroPort_Option(option) ? 0 : -1);
@@ -328,6 +344,11 @@ BOOL PortCheats_CaptureExp(void)
     return NitroPort_Option(NITRO_OPT_CHEAT_CAPTURE_EXP) != 0;
 }
 
+u32 PortCheats_MultiplyExp(u32 exp)
+{
+    return exp << NitroPort_Option(NITRO_OPT_CHEAT_EXP_MULTIPLIER);
+}
+
 BOOL PortCheats_QuickStart(void)
 {
     if (!NitroPort_Option(NITRO_OPT_QUICK_START)) {
@@ -354,6 +375,36 @@ BOOL PortCheats_QuickStart(void)
 static u32 sEventFrames;
 static BOOL sDark;
 static BOOL sActive;
+/* Whether the player has the menu shown (X, until X or its return button
+ * hides it): what the game changes on its own (a save, a map change, a
+ * battle, a script) puts it back once the field is free again. */
+static BOOL sWanted;
+
+BOOL PortQuickMenu_Wanted(void)
+{
+    return sWanted && PortQuickMenu_On();
+}
+
+void PortQuickMenu_SetWanted(BOOL wanted)
+{
+    sWanted = wanted;
+}
+
+GameEvent *PortQuickMenu_Restore(GameSystem *gsys, Field *field)
+{
+    FieldSubscreen *subscreen = Field_GetSubscreen(field);
+    u32 screen;
+
+    if (!PortQuickMenu_Wanted() || !FieldSubscreen_IsReady(subscreen)) {
+        return NULL;
+    }
+    screen = FieldSubscreen_GetScreenID(subscreen);
+    if (screen != FLD_SUBSCREEN_ID_DEFAULT && screen != FLD_SUBSCREEN_ID_BLANK_STANDBY_2) {
+        return NULL;
+    }
+    NitroPort_Log("[quickmenu] put back (screen %lu)", (unsigned long)screen);
+    return EventFieldMenuReturn_Create(gsys, field, FLD_SUBSCREEN_ID_FIELD_MENU);
+}
 
 BOOL PortQuickMenu_On(void)
 {
@@ -386,6 +437,7 @@ BOOL PortQuickMenu_OnX(GameSystem *gsys, Field *field, GameEvent **event)
          * then puts the screen from before back) */
         if (FieldSubscreen_IsReady(subscreen)) {
             FieldMenu_QuickClose(FieldSubscreen_GetFieldMenu(subscreen));
+            sWanted = FALSE;
         }
         return TRUE;
     case FLD_SUBSCREEN_ID_DEFAULT:
@@ -394,6 +446,7 @@ BOOL PortQuickMenu_OnX(GameSystem *gsys, Field *field, GameEvent **event)
     case FLD_SUBSCREEN_ID_FUNFEST:
         if (FieldSubscreen_IsReady(subscreen)) {
             *event = EventFieldMenuReturn_Create(gsys, field, FLD_SUBSCREEN_ID_FIELD_MENU);
+            sWanted = TRUE;
         }
         return TRUE;
     }
