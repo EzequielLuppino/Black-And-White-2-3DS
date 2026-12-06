@@ -30,12 +30,16 @@ int NHttpRapEvilCheck_Sign(const void *data, u32 size, u32 count, void *signatur
     Crypt_SetAllocator(NHttpRapEvilCheck_Alloc, NHttpRapEvilCheck_Free, 0);
 #if defined(SDK_PORT_3DS)
     {
-        // (a Nintendo WFC server of the player's own, port/tools/wfc_local, signs the teams with a key of its own,
-        // from wfc-ca.txt: the other player's team failed Nintendo's key, and Random Matchup went back to searching)
+        // (a signature of Nintendo's key, or of the key of a Nintendo WFC server of the player's own, port/tools/
+        // wfc_local, from wfc-ca.txt: the other player's team failed Nintendo's key there, and Random Matchup went
+        // back to searching. Either key, so that wfc-ca.txt does no harm on a public server)
         extern const u8 *NitroPort_WfcPkvKey(void);
         const u8 *own = NitroPort_WfcPkvKey();
 
-        result = Crypt_VerifySignature(data, size * count, signature, own != NULL ? own : sKey);
+        result = Crypt_VerifySignature(data, size * count, signature, sKey);
+        if (!result && own != NULL) {
+            result = Crypt_VerifySignature(data, size * count, signature, own);
+        }
     }
 #else
     result = Crypt_VerifySignature(data, size * count, signature, sKey);
