@@ -25,19 +25,38 @@ files from your own dump of the cartridge. Never share a ROM or a save.
 
 Everything the program writes is in `sdmc:/3ds/Black-And-White-2-3DS/`:
 
-- `black2.sav`: the save, a raw 512 KB DS save. To continue a cartridge or emulator save, put its raw 512 KB
-  `.sav` there under that name (keep a copy).
+- `black2.sav`: the save, a raw 512 KB DS save in the DS's own format. To continue a cartridge or emulator save,
+  put its raw 512 KB `.sav` there under that name (keep a copy); the port's saves load on a DS or an emulator too.
+  A save made by v0.1.x, whose layout was the port's own, is converted the first time it loads, and the original
+  is kept as `black2.sav.old-layout`.
 - `settings.txt`: the settings, a `name value` line each: the game file's path (`game_file`; delete the path to
-  choose again), the FPS counter (`fps_counter 1`), the lower screen as a menu (`lower_menu`, in progress).
+  choose again), the FPS counter (`fps_counter 1`), the lower screen as a menu (`lower_menu`, in progress), and
+  the Nintendo Wi-Fi Connection server (`wfc_dns`, `wfc_port_shift`, below).
+- `nvram.bin`: the DS's Wi-Fi settings and Wi-Fi user ID, which keep your friend code from one start to the next.
 - `log.txt`, and the run before as `log-prev.txt`: attach them to bug reports.
+
+## Nintendo Wi-Fi Connection
+
+The game's online features work through a community replacement for Nintendo's servers, as on a DS. The port
+gives the game a Wi-Fi access point of its own that goes out through the 3DS's Wi-Fi, so there's nothing to set
+up in the game: its Wi-Fi settings are already there.
+
+- `wfc_dns` in `settings.txt` is the DNS server that sends the game's server names to the replacement. The
+  default, `178.62.43.212`, is Kaeru WFC's; another service's DNS address works the same way.
+- Tested on a New 3DS against a server of our own: Mystery Gift, the GTS (deposit, search, trade, a trade made
+  while you were away), Random Matchup (free battles in every format) and the Wi-Fi Club (battles and trades
+  with friends). Rating battles, Wi-Fi competitions and Game Sync need the Pokémon Global Link, which no
+  replacement offers: a rating battle stops with the game's error message and goes back.
+- The public servers haven't been tested with this version yet. Kaeru WFC sends DS games on to Wiimmfi, which
+  reported a security breach in November 2026: check their status before you connect.
+- To run a server of your own on your computer, see [port/tools/wfc_local](port/tools/wfc_local/README.md): it
+  takes `wfc_dns` set to your computer's address, `wfc_port_shift 10000` and its `wfc-ca.txt` in the game's folder.
 
 ## Known issues
 
-- The Luma3DS Rosalina menu (L+Down+Select) opens over the game but can't be closed. The HOME menu and closing the
-  lid work.
 - A map change can drop a few frames; the title screen repeats a frame now and then.
-- Wireless play, infrared and Nintendo Wi-Fi Connection aren't available: the wireless answers as a radio with
-  nobody around.
+- Local wireless play and infrared aren't available: the wireless answers as a radio with nobody around (the
+  Nintendo Wi-Fi Connection works, above).
 - Only the USA (English) cartridges are supported.
 
 ## Build
@@ -64,6 +83,8 @@ The first build compiles the whole game and the SDK libraries (about 1,200 game 
 - `port/`: the 3DS port: the SDK compatibility layer (`port/nitro`), the graphics, the program
   (`port/game/app`), the ROM reader (`port/pak`). [docs/3ds-port.md](docs/3ds-port.md) describes the architecture
   and every performance step; [docs/3ds-port-plan.md](docs/3ds-port-plan.md) has the milestones.
+- `port/tools/wfc_local/`: a Nintendo Wi-Fi Connection server of your own, for testing or playing on a local
+  network.
 - `src/`, `include/`, `lib/`, `config/`, `generated/`, `tools/`: the decompiled game and libraries, from the
   pokebw2 decompilation (below), without its extracted assets. `port/text_ids/` holds the message IDs' names and
   numbers, which the build needs in place of the game's text.
