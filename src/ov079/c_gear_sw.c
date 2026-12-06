@@ -1277,10 +1277,11 @@ static void CGearSw_UpdateTouch(CGearSw *work) {
     }
 #ifdef SDK_PORT_3DS
     // The centre, which does nothing on the DS outside the layout's editing (whose colour rings are around it),
-    // opens the port's cheat menu
+    // opens the port's cheat menu (a radius of 72 pixels; the C-Gear's own buttons and markers, tried
+    // first, keep theirs)
     if (touched == TOUCH_RECT_NONE && !work->editing) {
         static const TouchRect sCheatsRect[] = {
-            { TOUCH_RECT_CIRCLE, 128, 96, 24 },
+            { TOUCH_RECT_CIRCLE, 128, 96, 72 },
             { TOUCH_RECT_END, 0, 0, 0 },
         };
 
