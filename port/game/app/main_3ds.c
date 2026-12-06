@@ -387,6 +387,8 @@ void NitroPort_CrashHandlerHere(void)
  * each is in to end (at most a second). */
 enum { GATE_GPU, GATE_DISPLAY, GATES };
 static int sSuspended;
+/* (fast-forward, ZL: the frames of each four not drawn) */
+#define FAST_FORWARD_SKIP 3u
 static int sExiting, sGameParked;   /* (closing: the game's thread parks in its frame hook) */
 static int sGateBusy[GATES];
 static LightEvent sResumed;   /* (sticky: signalled while running) */
@@ -3978,6 +3980,22 @@ void NitroPort_OnFrame(void)
 #if PORT_DEBUG
     Perf_Pre(svcGetSystemTick(), 0);
 #endif
+
+    /* Fast-forward: while ZL is held (a New 3DS button the DS hadn't), three
+     * frames of every four go on at once, without waiting for the screens
+     * or being drawn: the game up to four times as fast, as far as the CPU
+     * keeps up (the 3D leaves out the scenes it can't, as when the game is
+     * ahead of it). The sound keeps its own pace. */
+    {
+        static u32 skipped;
+
+        if ((hidKeysHeld() & KEY_ZL) && !Debug_GameFrameInputOwned() && skipped < FAST_FORWARD_SKIP) {
+            skipped++;
+            NITRO_WHERE(0, "game: fast-forward (a frame not drawn)");
+            return;
+        }
+        skipped = 0;
+    }
 
     /* The 3D slider's stereo, for the geometry thread's next scene: the
      * left eye's picture at the usual place, the right's after it. */
