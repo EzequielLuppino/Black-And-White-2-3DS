@@ -17,6 +17,7 @@
 #include "field/field_actor.h"
 #include "field/field_menu.h"
 #include "field/field_msgbg.h"
+#include "field/field_script_event.h"
 #include "field/subscreen.h"
 #include "gfl/heap.h"
 #include "gfl/key.h"
@@ -51,13 +52,14 @@ enum {
     ROW_CAPTURE_EXP,
     ROW_EXP_MULTIPLIER,
     ROW_FPS_COUNTER,
+    ROW_PC,
     ROW_HEAL,
     ROW_MONEY,
     ROW_RARE_CANDY,
     ROW_MASTER_BALL,
     ROW_CLOSE,
     ROW_COUNT,
-    ROW_SWITCHES = ROW_HEAL,
+    ROW_SWITCHES = ROW_PC,
 };
 
 static const struct {
@@ -74,6 +76,7 @@ static const struct {
     [ROW_CAPTURE_EXP] = { "EXP for captures", NITRO_OPT_CHEAT_CAPTURE_EXP },
     [ROW_EXP_MULTIPLIER] = { "EXP multiplier", NITRO_OPT_CHEAT_EXP_MULTIPLIER },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
+    [ROW_PC] = { "Use the PC", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
     [ROW_MONEY] = { "Money +100,000", -1 },
     [ROW_RARE_CANDY] = { "99 Rare Candies", -1 },
@@ -81,7 +84,13 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 15. */
+/* The list: from the upper screen's top left, 8 rows shown of the 16. */
+
+/* A Pokemon Center's PC, as pressing A at one: its global script (the
+ * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
+ * Hall of Fame, the PC's goodbye). The PC's animations look for a PC model
+ * in front of the player and do without one. */
+#define SCRIPT_POKEMON_CENTER_PC 10090
 #define MENU_X 1
 #define MENU_Y 1
 #define MENU_ROWS_SHOWN 8
@@ -93,6 +102,7 @@ enum {
     STATE_MESSAGE,
     STATE_MESSAGE_WAIT,
     STATE_CLOSE,
+    STATE_PC,
 };
 
 typedef struct {
@@ -264,6 +274,9 @@ static GameEventReturnCode CheatMenu_Main(GameEvent *event, u32 *state, void *da
         if (result == BMPMENULIST_CANCEL || result == ROW_CLOSE) {
             GFL_SndSEPlay(SEQ_SE_CANCEL1);
             *state = STATE_CLOSE;
+        } else if (result == ROW_PC) {
+            GFL_SndSEPlay(SEQ_SE_DECIDE1);
+            *state = STATE_PC;
         } else if (result < ROW_SWITCHES) {
             Toggle(work, result);
         } else {
@@ -291,6 +304,15 @@ static GameEventReturnCode CheatMenu_Main(GameEvent *event, u32 *state, void *da
         NitroPort_OptionsSave();
         EnableAllActorsMovement(Field_GetActorSystem(work->field));
         return GAMEEVENT_DONE;
+    case STATE_PC:
+        /* (the menu closed, the PC's script in this event's place) */
+        MsgBGPrinter_DeleteMenuFunc(work->menu);
+        GFL_StrBufFree(work->text);
+        NitroPort_OptionsSave();
+        EnableAllActorsMovement(Field_GetActorSystem(work->field));
+        NitroPort_Log("[cheats] the PC");
+        GameEvent_Replace(event, EventScriptCall_Create(work->gsys, SCRIPT_POKEMON_CENTER_PC, NULL, HEAPID_FIELDMAP));
+        break;
     }
     return GAMEEVENT_CONTINUE;
 }
