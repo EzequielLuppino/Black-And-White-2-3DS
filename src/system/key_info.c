@@ -4,6 +4,9 @@
 #include "save/key_data_savedata.h"
 #include "save/key_info.h"
 #include "save/save_control.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The Key System's key information: the keys unlocked and enabled, and the difficulty, the city and the chamber that
 // they set. Each is kept as a constant exclusive-ored with a seed. It lies in save block 0x45 and at the start of the
@@ -51,6 +54,13 @@ void KeyInfo_UnlockKey(KeyInfoSave *keyInfo, u32 key) {
 
 BOOL KeyInfo_IsKeyUnlocked(KeyInfoSave *keyInfo, u32 key) {
     u32 value = keyInfo->unlocked[key];
+
+#ifdef SDK_PORT_3DS
+    // The port's: the Challenge Mode key without beating the game or another game's link (port_cheats.h)
+    if (PortExtras_ChallengeKey(key)) {
+        return TRUE;
+    }
+#endif
 
     if ((value ^ keyInfo->seed) == sUnlockKeys[key]) {
         return TRUE;

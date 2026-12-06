@@ -14,6 +14,7 @@
 #include "save/trainer_data_savedata.h"
 #if defined(SDK_PORT_3DS)
 #include "nitro_port.h"
+#include "port_cheats.h"
 #define PORT_LOG(...) NitroPort_Log(__VA_ARGS__)
 #else
 #define PORT_LOG(...)
@@ -132,6 +133,10 @@ SaveControl *SaveControl_Create(HeapID heapId) {
     }
     SaveOutside_Free(outside);
     GFL_OvlUnload(OVERLAY_SAVE_OUTSIDE);
+#ifdef SDK_PORT_3DS
+    // The port's: the Memory Link's memories without a Black or White save (port_cheats.h)
+    PortExtras_FillMemoryLink(ctrl->memoryLink);
+#endif
     if (ctrl->giftsBroken == TRUE) {
         ctrl->errors |= SAVE_CONTROL_ERROR_GIFTS_BROKEN;
     }

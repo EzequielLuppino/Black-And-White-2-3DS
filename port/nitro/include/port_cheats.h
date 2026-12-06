@@ -18,6 +18,7 @@
 
 #include "types.h"
 #include "struct_decls.h"
+#include "save/memory_link_savedata.h"
 
 /* The cheat menu's event (the C-Gear's centre touched). */
 GameEvent *PortCheats_CreateMenuEvent(GameSystem *gsys);
@@ -36,6 +37,11 @@ BOOL PortCheats_CaptureExp(void);
 u32 PortCheats_MultiplyExp(u32 exp);
 /* The party's Pokemon that didn't battle get half the EXP. */
 BOOL PortCheats_PartyExpShare(void);
+/* What needs another game on a DS (settings.txt's unlock_extras, on unless
+ * 0): the Challenge Mode key counted as unlocked, and the Memory Link's
+ * data filled in as from a finished Black save when none is linked. */
+BOOL PortExtras_ChallengeKey(u32 key);
+void PortExtras_FillMemoryLink(MemoryLinkSave *link);
 /* Whether the start goes straight to the saved game (on, a save there, and L
  * not held). */
 BOOL PortCheats_QuickStart(void);

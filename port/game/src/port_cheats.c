@@ -33,6 +33,9 @@
 #include "system/game_event.h"
 #include "system/game_system.h"
 #include "system/wipe.h"
+#include "app/unova_link.h"
+#include "constants/version.h"
+#include "save/memory_link_savedata.h"
 #include "nitro/gx.h"
 
 extern void NitroPort_Log(const char *fmt, ...);
@@ -376,6 +379,48 @@ u32 PortCheats_MultiplyExp(u32 exp)
 BOOL PortCheats_PartyExpShare(void)
 {
     return NitroPort_Option(NITRO_OPT_CHEAT_EXP_SHARE) != 0;
+}
+
+/* ---- What needs another game on a DS ---- */
+
+BOOL PortExtras_ChallengeKey(u32 key)
+{
+    return NitroPort_Option(NITRO_OPT_UNLOCK_EXTRAS) != 0 && key == KEY_SYSTEM_KEY_CHALLENGE;
+}
+
+/* The Memory Link as from a finished Black save: Hilbert's, who chose
+ * Snivy (variable 0, the starter: 0 Snivy, 1 Tepig, 2 Oshawott), every
+ * flag the memories read set, each of the three parts linked. Its musical
+ * part brings no props or points. Left alone when a real save is linked. */
+void PortExtras_FillMemoryLink(MemoryLinkSave *link)
+{
+    static const u16 sName[8] = { 'H', 'i', 'l', 'b', 'e', 'r', 't', 0xffff };
+    int i;
+
+    if (NitroPort_Option(NITRO_OPT_UNLOCK_EXTRAS) == 0) {
+        return;
+    }
+    for (i = 0; i < MEMORY_LINK_PLAYER_COUNT; i++) {
+        if (link->players[i].linked) {
+            NitroPort_Log("[extras] Memory Link: a real save is linked, left as it is");
+            return;
+        }
+    }
+    MI_CpuFill8(link, 0, sizeof(MemoryLinkSave));
+    for (i = 0; i < MEMORY_LINK_PLAYER_COUNT; i++) {
+        link->players[i].id = 0x0001e240;
+        MI_CpuCopy8(sName, link->players[i].name, sizeof(sName));
+        link->players[i].gender = 0;
+        link->players[i].version = VERSION_BLACK;
+        link->players[i].linked = TRUE;
+    }
+    for (i = 0; i < MEMORY_LINK_FLAG_COUNT / 8; i++) {
+        link->memories.flags[i] = 0xff;
+    }
+    link->memories.vars[0] = 0;
+    link->memories.vars[1] = 1;
+    link->memories.vars[2] = 0;
+    NitroPort_Log("[extras] Memory Link: the memories of a finished Black save");
 }
 
 BOOL PortCheats_QuickStart(void)
