@@ -5,6 +5,10 @@
 #include "app/title.h"
 #include "gfl/overlay.h"
 #include "gfl/proc.h"
+#ifdef SDK_PORT_3DS
+#include "app/game_start.h"
+#include "port_cheats.h"
+#endif
 
 // The first process of the game: the boot screens, the Game Freak logo, the opening and the title screen, over and
 // over. The file's name is a guess, from what it does: the ROM has no string for it
@@ -35,6 +39,23 @@ static BOOL StartMenuEventInit(GameProc *proc, u32 *state, void *param, void *wo
 static BOOL StartMenuEventTick(GameProc *proc, u32 *state, void *param, void *work) {
     switch (*state) {
     case 0:
+#ifdef SDK_PORT_3DS
+        // The port's quick start: once, at the boot, straight to the saved game; the title comes after it as after
+        // a game (a soft reset), its logos skipped
+        {
+            static BOOL sQuickStartTried;
+
+            if (!sQuickStartTried) {
+                sQuickStartTried = TRUE;
+                if (PortCheats_QuickStart()) {
+                    GameStart_QueueQuickContinue();
+                    sBootScreensParam.skipLogos = TRUE;
+                    *state = 1;
+                    break;
+                }
+            }
+        }
+#endif
         GCTX_ProcMgrQueueProc(OVERLAY_ID(162), &BOOT_SCREENS_PROC_FUNCTIONS, &sBootScreensParam);
         *state = 1;
         break;

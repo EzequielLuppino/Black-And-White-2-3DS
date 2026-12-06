@@ -27,6 +27,25 @@ static const struct {
                                    "For a Nintendo WFC server of your own (port/tools/wfc_local): the connections to\n"
                                    "# wfc_dns's address on ports under 1024 (DNS 53, HTTP 80, HTTPS 443) go to the port plus\n"
                                    "# this, so the server needs no administrator rights. 0 for a public server such as Kaeru's." },
+    [NITRO_OPT_QUICK_START] = { "quick_start", 2, 0,
+                                "Straight into the saved game at the start, past the logos, the title and its menu\n"
+                                "# (hold L while it starts for them): 0 off, 1 on. Also in the C-Gear's cheat menu." },
+    [NITRO_OPT_QUICK_MENU] = { "quick_menu", 2, 1,
+                               "X shows the field menu on the lower screen and X again hides it, the game going on\n"
+                               "# meanwhile (touch an entry to open it): 1 on, 0 the DS's way (the game waits on it)." },
+    [NITRO_OPT_CHEAT_NO_ENCOUNTERS] = { "cheat_no_encounters", 2, 0,
+                                        "Cheat (the C-Gear's cheat menu, its centre): no wild Pokemon while walking, "
+                                        "surfing or in caves: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_WALK_THROUGH_WALLS] = { "cheat_walk_through_walls", 2, 0,
+                                             "Cheat: walk through walls and people while R is held: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_AUTO_HEAL] = { "cheat_auto_heal", 2, 0,
+                                    "Cheat: the party healed on walking into a Pokemon Center: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_SHINY] = { "cheat_shiny_odds", 2, 0,
+                                "Cheat: wild Pokemon shiny 5% of the time: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_SKIP_NICKNAME] = { "cheat_skip_nickname", 2, 0,
+                                        "Cheat: no question about a nickname after a capture: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_CAPTURE_EXP] = { "cheat_capture_exp", 2, 0,
+                                      "Cheat: a capture gives the party EXP, as defeating the Pokemon would: 0 off, 1 on." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

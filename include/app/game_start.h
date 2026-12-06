@@ -10,6 +10,9 @@
 void GameStart_NewGame(void);
 void GameStart_ContinueCGearOff(void);
 void GameStart_ContinueCGearOn(void);
+#ifdef SDK_PORT_3DS
+void GameStart_QueueQuickContinue(void);
+#endif
 
 extern const GameProcFunctions NEW_GAME_PROC_FUNCTIONS;
 extern const GameProcFunctions CONTINUE_PROC_FUNCTIONS;

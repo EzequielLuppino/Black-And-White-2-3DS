@@ -38,6 +38,9 @@
 #include "save/cgear_picture_save.h"
 #include "save/player_info.h"
 #include "save/save_control.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 #include "system/game_beacon.h"
 #include "system/game_data.h"
 #include "system/game_event.h"
@@ -120,6 +123,10 @@ enum {
     ACTION_RADAR = 11,
     ACTION_HELP,
     ACTION_POWER_OFF,
+#ifdef SDK_PORT_3DS
+    // The port's cheat menu, from the C-Gear's centre (port_cheats.h)
+    ACTION_CHEATS,
+#endif
 };
 
 // The touch areas: the markers, the eight of sCGearSwButtonRects, and with the editing on the six color buttons
@@ -1268,6 +1275,22 @@ static void CGearSw_UpdateTouch(CGearSw *work) {
     if (touched == TOUCH_RECT_NONE) {
         touched = CGearSw_GetTouchedColorButton(work);
     }
+#ifdef SDK_PORT_3DS
+    // The centre, which does nothing on the DS outside the layout's editing (whose colour rings are around it),
+    // opens the port's cheat menu
+    if (touched == TOUCH_RECT_NONE && !work->editing) {
+        static const TouchRect sCheatsRect[] = {
+            { TOUCH_RECT_CIRCLE, 128, 96, 24 },
+            { TOUCH_RECT_END, 0, 0, 0 },
+        };
+
+        if (GFL_HIDGetTouchPressedRect(sCheatsRect) == 0) {
+            GCTX_HIDSetUsingTouch(TRUE);
+            work->touchAction = ACTION_CHEATS;
+            return;
+        }
+    }
+#endif
     if (touched == TOUCH_RECT_NONE) {
         return;
     }
@@ -2381,6 +2404,13 @@ GameEvent *CGearSw_CheckEvent(CGearSw *work, BOOL enabled, FieldSubscreen *subsc
             GFL_SndSEPlay(SEQ_SE_SYS_100);
         }
         break;
+#ifdef SDK_PORT_3DS
+    case ACTION_CHEATS:
+        // (the C-Gear stays, dimmed as behind any event, rather than leaving for an app)
+        GFL_SndSEPlay(SEQ_SE_DECIDE3);
+        work->touchAction = ACTION_NONE;
+        return PortCheats_CreateMenuEvent(work->gsys);
+#endif
     }
     if (event != NULL) {
         work->action = work->touchAction;

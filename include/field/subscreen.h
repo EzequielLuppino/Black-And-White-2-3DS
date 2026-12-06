@@ -56,5 +56,9 @@ void FieldSubscreen_UpdateAltFrame(FieldSubscreen *subscreen);
 GameEvent *FieldSubscreen_CheckGameEvents(FieldSubscreen *subscreen, BOOL enabled);
 // The C-Gear while it is the current screen, or NULL
 CGearSw *FieldSubscreen_GetCGear(FieldSubscreen *subscreen);
+#ifdef SDK_PORT_3DS
+// The field menu while it is the current screen, or NULL (the port's quick field menu)
+FieldMenu *FieldSubscreen_GetFieldMenu(FieldSubscreen *subscreen);
+#endif
 
 #endif // POKEBW2_FIELD_SUBSCREEN_H

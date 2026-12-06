@@ -15,6 +15,9 @@
 #include "system/game_data.h"
 #include "system/game_event.h"
 #include "system/game_system.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The field menu event's states: the touch screen's menu opens and is chosen from, then the app, the hidden move, the
 // common event or the script it asks for runs, or the menu closes
@@ -29,6 +32,10 @@ enum {
     FIELD_MENU_EVENT_STATE_COMMON_EVENT,
     FIELD_MENU_EVENT_STATE_END,
     FIELD_MENU_EVENT_STATE_SCRIPT,
+#ifdef SDK_PORT_3DS
+    // The quick menu's end after an app that returns to it: the menu shown again, the game going on
+    FIELD_MENU_EVENT_STATE_QUICK_END,
+#endif
 };
 
 static u32 FieldMenu_GetAppId(u32 index);
@@ -85,6 +92,18 @@ GameEvent *EventFieldMenu_CreateUnionRoom(GameSystem *gsys, Field *field, u16 pa
     }
     return event;
 }
+
+#ifdef SDK_PORT_3DS
+GameEvent *EventFieldMenu_CreateQuick(GameSystem *gsys, Field *field, u16 param) {
+    GameEvent *event = EventFieldMenu_Create(gsys, field, param);
+    FieldMenuWork *work = GameEvent_GetData(event);
+
+    work->quick = TRUE;
+    work->state = FIELD_MENU_EVENT_STATE_SELECTED;
+    DisableAllActorsMovement(Field_GetActorSystem(field));
+    return event;
+}
+#endif
 
 GameEventReturnCode EventFieldMenu_Callback(GameEvent *event, u32 *state, void *data) {
     FieldMenuWork *work = data;
@@ -150,6 +169,11 @@ GameEventReturnCode EventFieldMenu_Callback(GameEvent *event, u32 *state, void *
     case FIELD_MENU_EVENT_STATE_APP_RESULT:
         if (work->appCall.eventType == FIELD_APP_RESULT_RETURN) {
             work->state = FIELD_MENU_EVENT_STATE_WAIT_SELECTION;
+#ifdef SDK_PORT_3DS
+            if (work->quick) {
+                work->state = FIELD_MENU_EVENT_STATE_QUICK_END;
+            }
+#endif
         } else if (work->appCall.eventType == FIELD_APP_RESULT_EXIT) {
             work->state = FIELD_MENU_EVENT_STATE_CLOSE;
         } else if (work->appCall.eventType == FIELD_APP_RESULT_COMMON_EVENT) {
@@ -176,6 +200,24 @@ GameEventReturnCode EventFieldMenu_Callback(GameEvent *event, u32 *state, void *
                               EventScriptCall_Create(work->gameSystem, 0x2a01, NULL, Field_GetHeapID(work->field)));
         }
         break;
+#ifdef SDK_PORT_3DS
+    case FIELD_MENU_EVENT_STATE_QUICK_END: {
+        FieldSubscreen *subscreen = Field_GetSubscreen(work->field);
+
+        if (!FieldSubscreen_IsReady(subscreen)) {
+            break;
+        }
+        FieldSubscreen_ResetReturnSubscreen(subscreen);
+        EnableAllActorsMovement(Field_GetActorSystem(work->field));
+        if (FieldSubscreen_GetScreenID(subscreen) == FLD_SUBSCREEN_ID_FIELD_MENU) {
+            FieldMenu_QuickResume(FieldSubscreen_GetFieldMenu(subscreen));
+            return GAMEEVENT_DONE;
+        }
+        // (an app that changed the lower screen, such as the save's report: the menu back on it)
+        GameEvent_Replace(event, EventFieldMenuReturn_Create(work->gameSystem, work->field, FLD_SUBSCREEN_ID_FIELD_MENU));
+        break;
+    }
+#endif
     }
     return GAMEEVENT_CONTINUE;
 }

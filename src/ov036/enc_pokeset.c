@@ -26,6 +26,9 @@
 #include "system/aeabi.h"
 #include "system/game_data.h"
 #include "system/zone_weather.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The event flag that starts the swarms, which other systems wait for too
 #define FLAG_SWARMS EVENT_FLAG_0x0960
@@ -329,6 +332,10 @@ void FieldEncount_CreateWildPkm(PartyPkm *pkm, const EncountManager *manager, Wi
         rolls += 2;
     }
     rolls = PassPower_ApplyLuckyShiny(rolls);
+#ifdef SDK_PORT_3DS
+    // The port's cheat: shiny 5% of the time
+    rolls = PortCheats_ShinyRolls(rolls);
+#endif
     for (i = 0; i < rolls; i++) {
         pid = FieldEncount_GenPID(manager, personal, param);
         if (PML_UtilPIDIsRare(manager->trainerId, pid)) {

@@ -60,6 +60,10 @@
 #include "system/resort_work.h"
 #include "system/season.h"
 #include "system/zone_weather.h"
+#ifdef SDK_PORT_3DS
+#include "pml/poke_party.h"
+#include "port_cheats.h"
+#endif
 
 struct EventGameOpening {
     GameSystem *gsys;
@@ -1588,6 +1592,12 @@ void FieldMapControl_InitSpawn(GameSystem *gsys, ZoneSpawnInfo *next) {
     respawnLocation = GetRespawnLocationIndexForRespawnZone(spawn.zoneId);
     if (respawnLocation != 0) {
         SetCurrentTeleportOrDeathZone(gameData, respawnLocation);
+#ifdef SDK_PORT_3DS
+        // The port's cheat: the party healed on entering a Pokemon Center (the places a blackout returns to)
+        if (PortCheats_AutoHeal()) {
+            PokeParty_RecoverAll(GameData_GetParty(gameData));
+        }
+#endif
     }
     GameData_SetGimmickByZone(gameData, spawn.zoneId);
     EvTime_Update(gameData);

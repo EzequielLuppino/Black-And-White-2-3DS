@@ -1,0 +1,428 @@
+/*
+ * The port's cheats and its quicker field menu (port_cheats.h): the cheat
+ * menu that the C-Gear's centre opens, the switches the game reads, and the
+ * quick field menu's state.
+ *
+ * The menu is the game's own list menu on the upper screen (field_msgbg.c,
+ * the one a script's choices use), with the game's message window under it
+ * for what a choice did, in the game's font. The strings are the port's,
+ * not the game's text archives': plain UTF-8 here, put into the game's
+ * UTF-16 strings by Str below.
+ */
+#include "port_cheats.h"
+
+#include "constants/items.h"
+#include "constants/sound.h"
+#include "field/field.h"
+#include "field/field_actor.h"
+#include "field/field_menu.h"
+#include "field/field_msgbg.h"
+#include "field/subscreen.h"
+#include "gfl/heap.h"
+#include "gfl/key.h"
+#include "gfl/sound.h"
+#include "gfl/str.h"
+#include "nitro_port_options.h"
+#include "pml/poke_party.h"
+#include "save/bag.h"
+#include "save/save_control.h"
+#include "system/bmp_menulist.h"
+#include "system/bmp_menuwork.h"
+#include "system/game_data.h"
+#include "system/game_event.h"
+#include "system/game_system.h"
+#include "system/wipe.h"
+#include "nitro/gx.h"
+
+extern void NitroPort_Log(const char *fmt, ...);
+/* (the FPS counter's: port/game/app/port_osd.c; -1 hides it) */
+extern void PortOsd_SetFps(int fps);
+
+/* The rows of the menu, by the value each returns. The switches first, each
+ * a setting of settings.txt; then what happens at once; then Close. */
+enum {
+    ROW_QUICK_MENU,
+    ROW_QUICK_START,
+    ROW_NO_ENCOUNTERS,
+    ROW_WALK_THROUGH_WALLS,
+    ROW_AUTO_HEAL,
+    ROW_SHINY,
+    ROW_SKIP_NICKNAME,
+    ROW_CAPTURE_EXP,
+    ROW_FPS_COUNTER,
+    ROW_HEAL,
+    ROW_MONEY,
+    ROW_RARE_CANDY,
+    ROW_MASTER_BALL,
+    ROW_CLOSE,
+    ROW_COUNT,
+    ROW_SWITCHES = ROW_HEAL,
+};
+
+static const struct {
+    const char *name;
+    int option;
+} sRows[ROW_COUNT] = {
+    [ROW_QUICK_MENU] = { "Quick X menu", NITRO_OPT_QUICK_MENU },
+    [ROW_QUICK_START] = { "Quick start", NITRO_OPT_QUICK_START },
+    [ROW_NO_ENCOUNTERS] = { "No wild encounters", NITRO_OPT_CHEAT_NO_ENCOUNTERS },
+    [ROW_WALK_THROUGH_WALLS] = { "Walk through walls (hold R)", NITRO_OPT_CHEAT_WALK_THROUGH_WALLS },
+    [ROW_AUTO_HEAL] = { "Heal at Pok\xc3\xa9mon Centers", NITRO_OPT_CHEAT_AUTO_HEAL },
+    [ROW_SHINY] = { "Shiny odds 5%", NITRO_OPT_CHEAT_SHINY },
+    [ROW_SKIP_NICKNAME] = { "No nickname question", NITRO_OPT_CHEAT_SKIP_NICKNAME },
+    [ROW_CAPTURE_EXP] = { "EXP for captures", NITRO_OPT_CHEAT_CAPTURE_EXP },
+    [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
+    [ROW_HEAL] = { "Heal the party now", -1 },
+    [ROW_MONEY] = { "Money +100,000", -1 },
+    [ROW_RARE_CANDY] = { "99 Rare Candies", -1 },
+    [ROW_MASTER_BALL] = { "99 Master Balls", -1 },
+    [ROW_CLOSE] = { "Close", -1 },
+};
+
+/* The list: from the upper screen's top left, 8 rows shown of the 14. */
+#define MENU_X 1
+#define MENU_Y 1
+#define MENU_ROWS_SHOWN 8
+#define TEXT_CHARS 64
+
+enum {
+    STATE_OPEN,
+    STATE_LIST,
+    STATE_MESSAGE,
+    STATE_MESSAGE_WAIT,
+    STATE_CLOSE,
+};
+
+typedef struct {
+    GameSystem *gsys;
+    Field *field;
+    FieldMsgBG *msgBG;
+    ListMenuOption *options;
+    ListMenuUI *menu;
+    FieldMsgWin *window;
+    StrBuf *text;
+} CheatMenuWork;
+
+/* A UTF-8 string into a game string (the BMP's characters, which is all the
+ * game's font has). */
+static void Str(StrBuf *buf, const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+
+    GFL_StrBufClear(buf);
+    while (*p != '\0') {
+        u32 c = *p++;
+
+        if (c >= 0xe0 && p[0] != '\0' && p[1] != '\0') {
+            c = ((c & 0x0f) << 12) | ((p[0] & 0x3f) << 6) | (p[1] & 0x3f);
+            p += 2;
+        } else if (c >= 0xc0 && p[0] != '\0') {
+            c = ((c & 0x1f) << 6) | (p[0] & 0x3f);
+            p += 1;
+        }
+        GFL_StrBufAppend(buf, (u16)c);
+    }
+}
+
+/* A row's text: its name, and a switch's ON or OFF. */
+static void RowText(StrBuf *buf, int row)
+{
+    char line[TEXT_CHARS];
+    int i = 0;
+    const char *s;
+
+    for (s = sRows[row].name; *s != '\0' && i < TEXT_CHARS - 8; s++) {
+        line[i++] = *s;
+    }
+    if (sRows[row].option >= 0) {
+        s = NitroPort_Option(sRows[row].option) ? ": ON" : ": OFF";
+        while (*s != '\0') {
+            line[i++] = *s++;
+        }
+    }
+    line[i] = '\0';
+    Str(buf, line);
+}
+
+static void OpenMenu(CheatMenuWork *work)
+{
+    ListMenuRequest request = {
+        .count = ROW_COUNT,
+        .maxShown = MENU_ROWS_SHOWN,
+        .labelX = 0,
+        .itemX = 13,
+        .cursorX = 0,
+        .listY = 0,
+        .fgColor = 1,
+        .bgColor = 15,
+        .shadowColor = 2,
+        .letterSpacing = 0,
+        .lineSpacing = 1,
+        .pageSkip = 1,
+        .fontSizeX = 12,
+        .rowHeight = 13,
+    };
+    u32 width;
+    u32 height;
+    int row;
+
+    work->options = InitListMenuOptionHeap(ROW_COUNT, HEAPID_GAMEEVENT);
+    for (row = 0; row < ROW_COUNT; row++) {
+        RowText(work->text, row);
+        AppendListMenuOption(work->options, work->text, row, HEAPID_GAMEEVENT);
+    }
+    /* (wide enough for a switch's OFF, the longer) */
+    width = CalcListMenuWidth(work->msgBG, work->options, request.fontSizeX, request.letterSpacing) + 1;
+    height = CalcListMenuHeight(MENU_ROWS_SHOWN, request.rowHeight, request.lineSpacing, TRUE);
+    ListMenuRequest_Set(&request, ROW_COUNT, MENU_X, MENU_Y, width, height);
+    work->menu = ListMenuUI_Create(work->msgBG, &request, work->options, NULL, work, 0, 0, TRUE);
+}
+
+/* A switch flipped, its row written again. */
+static void Toggle(CheatMenuWork *work, int row)
+{
+    int option = sRows[row].option;
+
+    NitroPort_OptionSet(option, !NitroPort_Option(option));
+    NitroPort_Log("[cheats] %s %d", sRows[row].name, NitroPort_Option(option));
+    if (option == NITRO_OPT_FPS_COUNTER) {
+        PortOsd_SetFps(NitroPort_Option(option) ? 0 : -1);
+    }
+    RowText(work->options[row].text, row);
+    MsgBGPrinter_RewriteMenuFunc(work->menu);
+    GFL_SndSEPlay(SEQ_SE_DECIDE1);
+}
+
+/* A cheat done at once; its message in the window under the list. */
+static void Act(CheatMenuWork *work, int row)
+{
+    GameData *gameData = GSYS_GetGameData(work->gsys);
+    const char *message = NULL;
+
+    switch (row) {
+    case ROW_HEAL:
+        PokeParty_RecoverAll(GameData_GetParty(gameData));
+        GFL_SndSEPlay(SEQ_SE_RECOVERY);
+        message = "Your Pok\xc3\xa9mon are fully healed.";
+        break;
+    case ROW_MONEY:
+        addCashToTotal((TrainerGameInfoSave *)getTrainerCardDataBlkAddress(gameData), 100000);
+        GFL_SndSEPlay(SEQ_SE_SYS_22);
+        message = "You got 100,000 in money.";
+        break;
+    case ROW_RARE_CANDY:
+    case ROW_MASTER_BALL:
+        if (BagSave_AddItem(GameData_GetBag(gameData), row == ROW_RARE_CANDY ? ITEM_RARE_CANDY : ITEM_MASTER_BALL, 99,
+                            HEAPID_GAMEEVENT)) {
+            GFL_SndSEPlay(SEQ_SE_DECIDE1);
+            message = row == ROW_RARE_CANDY ? "You got 99 Rare Candies." : "You got 99 Master Balls.";
+        } else {
+            GFL_SndSEPlay(SEQ_SE_SYS_100);
+            message = "There's no room for them in the Bag.";
+        }
+        break;
+    }
+    NitroPort_Log("[cheats] %s", sRows[row].name);
+    Str(work->text, message);
+    work->window = MsgBGPrinter_CreateBottomSysWin(work->msgBG, NULL);
+    MsgBGPrinter_SysWinPrintStr(work->window, 0, 0, work->text);
+}
+
+static GameEventReturnCode CheatMenu_Main(GameEvent *event, u32 *state, void *data)
+{
+    CheatMenuWork *work = data;
+    s32 result;
+
+    switch (*state) {
+    case STATE_OPEN:
+        DisableAllActorsMovement(Field_GetActorSystem(work->field));
+        work->text = GFL_StrBufCreate(TEXT_CHARS * 2, HEAPID_GAMEEVENT);
+        OpenMenu(work);
+        *state = STATE_LIST;
+        break;
+    case STATE_LIST:
+        result = ListMenuUI_Update(work->menu);
+        if (result == BMPMENULIST_NULL) {
+            break;
+        }
+        if (result == BMPMENULIST_CANCEL || result == ROW_CLOSE) {
+            GFL_SndSEPlay(SEQ_SE_CANCEL1);
+            *state = STATE_CLOSE;
+        } else if (result < ROW_SWITCHES) {
+            Toggle(work, result);
+        } else {
+            Act(work, result);
+            *state = STATE_MESSAGE;
+        }
+        break;
+    case STATE_MESSAGE:
+        if (MsgBGPrinter_SysWinMain(work->window) == TRUE) {
+            *state = STATE_MESSAGE_WAIT;
+        }
+        break;
+    case STATE_MESSAGE_WAIT:
+        MsgBGPrinter_SysWinDrawCursor(work->window);
+        if (GCTX_HIDGetPressedKeys() & (PAD_BUTTON_A | PAD_BUTTON_B)) {
+            GFL_SndSEPlay(SEQ_SE_SELECT1);
+            MsgBGPrinter_DeleteSysWin(work->window);
+            work->window = NULL;
+            *state = STATE_LIST;
+        }
+        break;
+    case STATE_CLOSE:
+        MsgBGPrinter_DeleteMenuFunc(work->menu);
+        GFL_StrBufFree(work->text);
+        NitroPort_OptionsSave();
+        EnableAllActorsMovement(Field_GetActorSystem(work->field));
+        return GAMEEVENT_DONE;
+    }
+    return GAMEEVENT_CONTINUE;
+}
+
+GameEvent *PortCheats_CreateMenuEvent(GameSystem *gsys)
+{
+    GameEvent *event = GameEvent_Create(gsys, NULL, CheatMenu_Main, sizeof(CheatMenuWork));
+    CheatMenuWork *work = GameEvent_GetData(event);
+
+    MI_CpuFill8(work, 0, sizeof(CheatMenuWork));
+    work->gsys = gsys;
+    work->field = GSYS_GetField(gsys);
+    work->msgBG = Field_GetMsgBGSys(work->field);
+    return event;
+}
+
+BOOL PortCheats_NoEncounters(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_NO_ENCOUNTERS) != 0;
+}
+
+BOOL PortCheats_WalkThroughWalls(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_WALK_THROUGH_WALLS) != 0 && (GCTX_HIDGetHeldKeys() & PAD_BUTTON_R) != 0;
+}
+
+BOOL PortCheats_AutoHeal(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_AUTO_HEAL) != 0;
+}
+
+/* Each try is shiny 1 time in 8192; 420 of them are 1 - (1 - 1/8192)^420,
+ * 5.0%. (A Pokemon the game keeps from being shiny stays so.) */
+#define SHINY_ROLLS_5_PERCENT 420
+
+u32 PortCheats_ShinyRolls(u32 rolls)
+{
+    if (NitroPort_Option(NITRO_OPT_CHEAT_SHINY) && rolls < SHINY_ROLLS_5_PERCENT) {
+        return SHINY_ROLLS_5_PERCENT;
+    }
+    return rolls;
+}
+
+BOOL PortCheats_SkipNickname(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_SKIP_NICKNAME) != 0;
+}
+
+BOOL PortCheats_CaptureExp(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_CAPTURE_EXP) != 0;
+}
+
+BOOL PortCheats_QuickStart(void)
+{
+    if (!NitroPort_Option(NITRO_OPT_QUICK_START)) {
+        return FALSE;
+    }
+    if (GCTX_HIDGetHeldKeys() & PAD_BUTTON_L) {
+        NitroPort_Log("[cheats] quick start: L held, to the title instead");
+        return FALSE;
+    }
+    if (!SaveControl_IsDataAlreadyPresent(SaveControl_GetInstance())) {
+        NitroPort_Log("[cheats] quick start: no saved game, to the title instead");
+        return FALSE;
+    }
+    NitroPort_Log("[cheats] quick start: straight to the saved game");
+    return TRUE;
+}
+
+/* ---- The quick field menu ---- */
+
+/* Frames an event has run with the menu showing, and whether the lower
+ * screen has been made dark for it. */
+#define DARK_AFTER_FRAMES 4
+
+static u32 sEventFrames;
+static BOOL sDark;
+static BOOL sActive;
+
+BOOL PortQuickMenu_On(void)
+{
+    return NitroPort_Option(NITRO_OPT_QUICK_MENU) != 0;
+}
+
+void PortQuickMenu_Reset(void)
+{
+    sEventFrames = 0;
+    sDark = FALSE;
+    sActive = FALSE;
+}
+
+BOOL PortQuickMenu_OnX(GameSystem *gsys, Field *field, GameEvent **event)
+{
+    FieldSubscreen *subscreen = Field_GetSubscreen(field);
+    u32 screen;
+
+    *event = NULL;
+    if (!PortQuickMenu_On()) {
+        return FALSE;
+    }
+    screen = FieldSubscreen_GetScreenID(subscreen);
+    switch (screen) {
+    case FLD_SUBSCREEN_ID_FIELD_MENU:
+        if (!FieldMenu_IsQuick(FieldSubscreen_GetFieldMenu(subscreen))) {
+            return FALSE;
+        }
+        /* (hidden as its return button hides it: the subscreen's event
+         * then puts the screen from before back) */
+        if (FieldSubscreen_IsReady(subscreen)) {
+            FieldMenu_QuickClose(FieldSubscreen_GetFieldMenu(subscreen));
+        }
+        return TRUE;
+    case FLD_SUBSCREEN_ID_DEFAULT:
+    case FLD_SUBSCREEN_ID_BLANK_STANDBY_2:
+    case FLD_SUBSCREEN_ID_ENTRALINK:
+    case FLD_SUBSCREEN_ID_FUNFEST:
+        if (FieldSubscreen_IsReady(subscreen)) {
+            *event = EventFieldMenuReturn_Create(gsys, field, FLD_SUBSCREEN_ID_FIELD_MENU);
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL PortQuickMenu_Active(void)
+{
+    return sActive;
+}
+
+void PortQuickMenu_Frame(BOOL active)
+{
+    sActive = active;
+    if (!PortQuickMenu_On()) {
+        return;
+    }
+    if (active) {
+        sEventFrames = 0;
+        if (sDark && GFL_WipeIsFinished()) {
+            GXS_SetMasterBrightness(0);
+            sDark = FALSE;
+        }
+        return;
+    }
+    if (sEventFrames < DARK_AFTER_FRAMES) {
+        sEventFrames++;
+    } else if (!sDark && GFL_WipeIsFinished()) {
+        GXS_SetMasterBrightness(-16);
+        sDark = TRUE;
+    }
+}

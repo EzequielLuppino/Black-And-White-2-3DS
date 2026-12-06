@@ -597,7 +597,28 @@ static int fb_alloc(void)
 static void osd_top(u8 *fb)
 {
     int x0,x1;
-    if(!fb || PortOsd_Fps()<0)return;
+    /* (the counter turned off while the game runs, the C-Gear's cheat menu:
+     * its card cleared from the screen's left edge, which the GPU doesn't
+     * draw over, in every framebuffer, for a few presents) */
+    static int shown,clear;
+    if(fb && PortOsd_Fps()<0){
+        if(shown){shown=0;clear=16;}
+        if(clear>0){
+            clear--;
+            /* (the card's corner only: the columns' ends, whichever way
+             * up the screen's rotation keeps them) */
+            int cx;
+            pica_invalidate(fb,40u*240u*2u);
+            for(cx=0;cx<40;cx++){
+                memset(fb+(u32)cx*240u*2u,0,18u*2u);
+                memset(fb+((u32)cx*240u+222u)*2u,0,18u*2u);
+            }
+            pica_flush(fb,40u*240u*2u);
+        }
+        return;
+    }
+    if(!fb)return;
+    shown=1;
     pica_invalidate(fb,40u*240u*2u);
     if(PortOsd_DrawTop((uint16_t*)fb,&x0,&x1))pica_flush(fb+(u32)x0*240u*2u,(u32)(x1-x0)*240u*2u);
 }

@@ -77,6 +77,9 @@
 #include "system/game_event.h"
 #include "system/game_system.h"
 #include "system/wipe.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The scripts that these events call
 #define SCRID_NONE 0xffff
@@ -391,6 +394,11 @@ static GameEvent *FieldEventProvider_Grid_CheckForEvent(GameSystem *gsys, Field 
         if (FieldSubscreen_GetScreenID(Field_GetSubscreen(field)) == FLD_SUBSCREEN_ID_DOWSING) {
             return NULL;
         }
+#ifdef SDK_PORT_3DS
+        if (PortQuickMenu_OnX(gsys, field, &event)) {
+            return event;
+        }
+#endif
         *menuOpened = TRUE;
         return EventFieldMenu_Create(gsys, field, wk.heapId);
     }
@@ -622,6 +630,11 @@ static GameEvent *FieldEventProvider_NoGrid_CheckForEvent(GameSystem *gsys, Fiel
         if (FieldSubscreen_GetScreenID(Field_GetSubscreen(field)) == FLD_SUBSCREEN_ID_DOWSING) {
             return NULL;
         }
+#ifdef SDK_PORT_3DS
+        if (PortQuickMenu_OnX(gsys, field, &event)) {
+            return event;
+        }
+#endif
         return EventFieldMenu_Create(gsys, field, wk.heapId);
     }
     event = FieldSubscreen_CheckGameEvents(Field_GetSubscreen(field), wk.idle && GFL_WipeIsFinished());

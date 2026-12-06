@@ -20,11 +20,20 @@ struct FieldMenuWork {
     u32 screenId;
     // The app the menu opens, whose callbacks get the menu as their arg
     FieldAppCallInput appCall;
+#ifdef SDK_PORT_3DS
+    // The port's quick field menu (port_cheats.h): an entry touched on the menu that stays on the lower screen, the
+    // menu shown again after its app
+    BOOL quick;
+#endif
 };
 
 GameEventReturnCode EventFieldMenu_Callback(GameEvent *event, u32 *state, void *data);
 GameEvent *EventFieldMenu_Create(GameSystem *gsys, Field *field, u16 param);
 GameEvent *EventFieldMenu_CreateUnionRoom(GameSystem *gsys, Field *field, u16 param);
+#ifdef SDK_PORT_3DS
+// The port's quick field menu: the event of an entry touched, from the app it opens on
+GameEvent *EventFieldMenu_CreateQuick(GameSystem *gsys, Field *field, u16 param);
+#endif
 
 // Overlay 36: the event that returns from the menu to the subscreen
 GameEvent *EventFieldMenuReturn_Create(GameSystem *gsys, Field *field, u32 screenId);
@@ -70,6 +79,13 @@ enum {
 FieldMenu *FieldMenu_Create(HeapID heapId, HeapID tmpHeapId, FieldSubscreen *subscreen, Field *field, BOOL open);
 void FieldMenu_Free(FieldMenu *menu);
 void FieldMenu_Update(FieldMenu *menu);
+#ifdef SDK_PORT_3DS
+// The port's quick field menu (port_cheats.h): whether this menu is one (touch only, the game going on), closing it
+// as its return button does, and taking touches again after an app that left it shown
+BOOL FieldMenu_IsQuick(FieldMenu *menu);
+void FieldMenu_QuickClose(FieldMenu *menu);
+void FieldMenu_QuickResume(FieldMenu *menu);
+#endif
 // Scrolls the menu's BGs, once a frame
 void FieldMenu_UpdateScroll(FieldMenu *menu);
 // Loads the bar at the bottom of the touch screen

@@ -23,6 +23,9 @@
 #include "system/bmp_winframe.h"
 #include "system/gf_font.h"
 #include "system/printsys.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The Pokédex registration: the Pokémon's entry, and then the nickname question. The name is a guess from the
 // parameter's name in the returns that queue it (ZukanToroku, Pokédex registration), and the file's strings
@@ -64,6 +67,10 @@ enum {
     NICKNAME_WAIT_ANSWER,
     NICKNAME_WAIT_FADE_OUT,
     NICKNAME_DONE,
+#ifdef SDK_PORT_3DS
+    // The port's cheat: the question skipped, waiting for the fade out
+    NICKNAME_PORT_SKIPPED,
+#endif
 };
 
 typedef struct {
@@ -235,9 +242,26 @@ static BOOL PokedexRegistration_Main(GameProc *proc, u32 *state, void *param, vo
             }
             break;
         case NICKNAME_START:
+#ifdef SDK_PORT_3DS
+            // The port's cheat: no nickname question, the answer no
+            if (PortCheats_SkipNickname()) {
+                prm->nickname = FALSE;
+                GFL_FadeSet(FADE_ENGINE_A_BLACK | FADE_ENGINE_B_BLACK, 0, 16, 2);
+                wk->step = NICKNAME_PORT_SKIPPED;
+                break;
+            }
+#endif
             PokedexNickname_Start(wk->nickname);
             wk->step = NICKNAME_WAIT_ANSWER;
             break;
+#ifdef SDK_PORT_3DS
+        case NICKNAME_PORT_SKIPPED:
+            if (!GFL_FadeIsRunning()) {
+                wk->step = NICKNAME_DONE;
+                done = TRUE;
+            }
+            break;
+#endif
         case NICKNAME_WAIT_ANSWER:
             if (nicknameDone == TRUE) {
                 GFL_FadeSet(FADE_ENGINE_A_BLACK | FADE_ENGINE_B_BLACK, 0, 16, 2);

@@ -28,6 +28,9 @@
 #include "system/game_data.h"
 #include "system/game_system.h"
 #include "system/zone_weather.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 static int FieldEncount_DecideTypeByTerrain(u32 tileType, u32 mode);
 static const EncountRateConfig *EncSys_GetEncountRateConfig(EncountSystem *system, int encType);
@@ -119,6 +122,12 @@ GameEvent *EventWildBattleCall_CreateRandom(EncountSystem *system, u32 mode) {
     if (!EncSys_IsActive(system, 1)) {
         return NULL;
     }
+#ifdef SDK_PORT_3DS
+    // The port's cheat: no wild Pokemon on the way (Sweet Scent and the shaking grass still bring them)
+    if (!forced && PortCheats_NoEncounters()) {
+        return NULL;
+    }
+#endif
     encType = FieldEncount_DecideTypeByTerrain(FieldPlayer_GetTileTypeUnder(player), mode);
     if (encType >= ENCTYPE_MAX || system->encData->userData[encType] == 0) {
         return NULL;

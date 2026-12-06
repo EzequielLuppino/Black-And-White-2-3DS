@@ -21,6 +21,9 @@
 #include "system/game_data.h"
 #include "system/game_system.h"
 #include "system/season.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The field player's movement on the grid: each frame the held direction and the tile ahead decide a command, by
 // whether the player walks, cycles or surfs, and the command sets the actor's next animation command
@@ -1260,6 +1263,12 @@ static u32 PlayerMoveCollCheck(FieldPlayerGrid *grid, FieldActor *actor, u16 dir
         IsSavedStrengthRockAtPos(GetActorMModelSystem(actor), &pos) == TRUE) {
         hit &= ~2;
     }
+#ifdef SDK_PORT_3DS
+    // The port's cheat: through walls and people while R is held (not off the map, nor up or down a height)
+    if (PortCheats_WalkThroughWalls()) {
+        hit &= ~(1 | 2 | 4);
+    }
+#endif
     return hit;
 }
 

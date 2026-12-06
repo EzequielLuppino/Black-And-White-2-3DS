@@ -38,6 +38,9 @@
 #include "system/game_system.h"
 #include "system/infowin.h"
 #include "system/wipe.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The previous screen that FieldSubscreen_Create gives the first screen's init. It is no screen, past
 // FLD_SUBSCREEN_ID_MAX, so it stays out of swan's FieldSubscreenID
@@ -100,6 +103,11 @@ static void FieldSubscreen_FieldMenu_Init(FieldSubscreen *subscreen, u32 previou
 static void FieldSubscreen_FieldMenu_Terminate(FieldSubscreen *subscreen);
 static void FieldSubscreen_FieldMenu_Update(FieldSubscreen *subscreen, BOOL active);
 static void FieldSubscreen_FieldMenu_UpdateAltFrame(FieldSubscreen *subscreen, BOOL active);
+#ifdef SDK_PORT_3DS
+static GameEvent *FieldSubscreen_FieldMenu_CheckEvent(FieldSubscreen *subscreen, BOOL enabled);
+#else
+#define FieldSubscreen_FieldMenu_CheckEvent NULL
+#endif
 static void FieldSubscreen_Union_Init(FieldSubscreen *subscreen, u32 previousScreenId);
 static void FieldSubscreen_Union_Terminate(FieldSubscreen *subscreen);
 static void FieldSubscreen_Union_Update(FieldSubscreen *subscreen, BOOL active);
@@ -149,7 +157,8 @@ static const FieldSubscreenDef sFieldSubscreenDefs[FLD_SUBSCREEN_ID_MAX] = {
     { FLD_SUBSCREEN_ID_DEFAULT, FieldSubscreen_CGear_Init, FieldSubscreen_CGear_Update, NULL,
       FieldSubscreen_CGear_CheckEvent, FieldSubscreen_CGear_Terminate, FieldSubscreen_CGear_Draw },
     { FLD_SUBSCREEN_ID_FIELD_MENU, FieldSubscreen_FieldMenu_Init, FieldSubscreen_FieldMenu_Update,
-      FieldSubscreen_FieldMenu_UpdateAltFrame, NULL, FieldSubscreen_FieldMenu_Terminate, NULL },
+      FieldSubscreen_FieldMenu_UpdateAltFrame, FieldSubscreen_FieldMenu_CheckEvent, FieldSubscreen_FieldMenu_Terminate,
+      NULL },
     { FLD_SUBSCREEN_ID_UNION_ROOM_STANDBY, FieldSubscreen_Union_Init, FieldSubscreen_Union_Update,
       FieldSubscreen_Union_UpdateAltFrame, NULL, FieldSubscreen_Union_Terminate, NULL },
     { FLD_SUBSCREEN_ID_BLANK_STANDBY, FieldSubscreen_NoGear_Init, FieldSubscreen_NoGear_Update, NULL, NULL,
@@ -475,6 +484,9 @@ static void FieldSubscreen_FieldMenu_Init(FieldSubscreen *subscreen, u32 previou
         previousScreenId == FLD_SUBSCREEN_ID_DOWSING) {
         open = TRUE;
     }
+#ifdef SDK_PORT_3DS
+    PortQuickMenu_Reset();
+#endif
     GFL_BGSysCreateBG(BGSYS_BG_SUB, &sFieldMenuBGSetup, BGMODE_TEXT);
     GFL_BGSysSetBGEnabled(BGSYS_BG_SUB, TRUE);
     GFL_BGSysClearBG(BGSYS_BG_SUB);
@@ -497,9 +509,17 @@ static void FieldSubscreen_FieldMenu_Terminate(FieldSubscreen *subscreen) {
     }
     FieldMenu_Free(subscreen->work);
     GFL_BGSysReleaseBG(BGSYS_BG_SUB);
+#ifdef SDK_PORT_3DS
+    PortQuickMenu_Reset();
+#endif
 }
 
 static void FieldSubscreen_FieldMenu_Update(FieldSubscreen *subscreen, BOOL active) {
+#ifdef SDK_PORT_3DS
+    if (FieldMenu_IsQuick(subscreen->work)) {
+        PortQuickMenu_Frame(active);
+    }
+#endif
     FieldMenu_Update(subscreen->work);
     InfoWin_Update();
 }
@@ -507,6 +527,34 @@ static void FieldSubscreen_FieldMenu_Update(FieldSubscreen *subscreen, BOOL acti
 static void FieldSubscreen_FieldMenu_UpdateAltFrame(FieldSubscreen *subscreen, BOOL active) {
     FieldMenu_UpdateScroll(subscreen->work);
 }
+
+#ifdef SDK_PORT_3DS
+// The quick field menu's choice or close, once the player can act: the entry's app, or back to the screen before it
+static GameEvent *FieldSubscreen_FieldMenu_CheckEvent(FieldSubscreen *subscreen, BOOL enabled) {
+    GameSystem *gsys = Field_GetGameSystem(subscreen->field);
+
+    if (!enabled || !FieldMenu_IsQuick(subscreen->work)) {
+        return NULL;
+    }
+    switch (subscreen->returnScreenId) {
+    case FIELD_MENU_RESULT_SELECTED:
+        FieldSubscreen_ResetReturnSubscreen(subscreen);
+        return EventFieldMenu_CreateQuick(gsys, subscreen->field, Field_GetHeapID(subscreen->field));
+    case FIELD_MENU_RESULT_CANCELLED:
+        FieldSubscreen_ResetReturnSubscreen(subscreen);
+        return EventFieldMenuReturn_Create(gsys, subscreen->field,
+                                           FieldSubscreen_GetIDForChange(subscreen, FLD_SUBSCREEN_ID_DEFAULT));
+    }
+    return NULL;
+}
+
+FieldMenu *FieldSubscreen_GetFieldMenu(FieldSubscreen *subscreen) {
+    if (subscreen->screenId == FLD_SUBSCREEN_ID_FIELD_MENU) {
+        return subscreen->work;
+    }
+    return NULL;
+}
+#endif
 
 u32 FieldSubscreen_GetMenuSelectedButton(FieldSubscreen *subscreen) {
     if (FieldSubscreen_GetScreenID(subscreen) != FLD_SUBSCREEN_ID_FIELD_MENU) {

@@ -30,6 +30,10 @@
 #include "save/player_info.h"
 #include "save/save_control.h"
 #include "save/save_control_intr.h"
+#ifdef SDK_PORT_3DS
+#include "save/c_gear_savedata.h"
+#include "system/game_beacon.h"
+#endif
 #include "save/save_outside.h"
 #include "system/bmp_winframe.h"
 #include "system/game_system.h"
@@ -206,6 +210,18 @@ void GameStart_NewGame(void) {
 void GameStart_ContinueCGearOff(void) {
     GCTX_ProcMgrReplaceProc(OVERLAY_ID(162), &CONTINUE_PROC_FUNCTIONS, (void *)CONTINUE_CGEAR_OFF);
 }
+
+#ifdef SDK_PORT_3DS
+// The port's quick start (port_cheats.h): the saved game continued from the boot, as the start menu's Continue does,
+// with the C-Gear as it was saved
+void GameStart_QueueQuickContinue(void) {
+    BOOL cgearOn = CGearSettings_IsOn(CGearSettings_GetFromSave(SaveControl_GetInstance()));
+
+    GameBeaconSys_CheckGenuineCard();
+    GCTX_ProcMgrQueueProc(OVERLAY_ID(162), &CONTINUE_PROC_FUNCTIONS,
+                          (void *)(cgearOn ? CONTINUE_CGEAR_ON : CONTINUE_CGEAR_OFF));
+}
+#endif
 
 void GameStart_ContinueCGearOn(void) {
     GCTX_ProcMgrReplaceProc(OVERLAY_ID(162), &CONTINUE_PROC_FUNCTIONS, (void *)CONTINUE_CGEAR_ON);

@@ -28,6 +28,9 @@
 #include "save/high_link.h"
 #include "save/player_info.h"
 #include "system/rtc.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 static u8 CollectTargetsSingle(BtlServerFlow *flow, BattleMon *mon, u8 target, BtlFlowMoveParam *param, u8 redirect,
                                BtlMonSet *targets);
@@ -890,6 +893,12 @@ static BOOL ThrowBall(BtlServerFlow *flow, BattleMon *mon, u16 item) {
                 isNew = FALSE;
             }
             BtlServerCmdQueue_Put(flow->queue, SC_BALL_THROW, targetPos, shakes, caught, isNew, critical, item);
+#ifdef SDK_PORT_3DS
+            // The port's cheat: the party's EXP (and EVs) for the capture, as for a defeat, as later games give
+            if (caught && PortCheats_CaptureExp() && IsExpGainEnabled(flow->mainModule)) {
+                ServerControl_GainExpFromFainted(flow, target);
+            }
+#endif
         }
         return TRUE;
     }

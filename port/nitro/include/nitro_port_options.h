@@ -13,6 +13,15 @@ enum {
     NITRO_OPT_FPS_COUNTER,   /* 0 off, 1 on: the frames a second in the upper screen's corner */
     NITRO_OPT_LOWER_MENU,    /* 0 off, 1 on: the lower screen as a menu (in progress) */
     NITRO_OPT_WFC_PORT_SHIFT, /* added to the ports under 1024 of the DNS server's address (a local server) */
+    /* The C-Gear's cheat menu (port_cheats.h) keeps its switches here. */
+    NITRO_OPT_QUICK_START,   /* 0 off, 1 on: straight into the saved game, past the logos, title and menu */
+    NITRO_OPT_QUICK_MENU,    /* 0 off, 1 on: X shows and hides the field menu on the lower screen, the game going on */
+    NITRO_OPT_CHEAT_NO_ENCOUNTERS,   /* 0 off, 1 on: no wild Pokemon in grass, caves and water */
+    NITRO_OPT_CHEAT_WALK_THROUGH_WALLS, /* 0 off, 1 on: through walls and people while R is held */
+    NITRO_OPT_CHEAT_AUTO_HEAL,   /* 0 off, 1 on: the party healed on entering a Pokemon Center */
+    NITRO_OPT_CHEAT_SHINY,       /* 0 off, 1 on: wild Pokemon shiny 5% of the time */
+    NITRO_OPT_CHEAT_SKIP_NICKNAME, /* 0 off, 1 on: no nickname question after a capture */
+    NITRO_OPT_CHEAT_CAPTURE_EXP, /* 0 off, 1 on: a capture gives EXP as a defeat does */
     NITRO_OPT_COUNT
 };
 

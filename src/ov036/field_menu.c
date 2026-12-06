@@ -41,6 +41,9 @@
 #include "system/printsys.h"
 #include "system/wipe.h"
 #include "text/system/field_menu.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The slots of the items, x + y * 2 for the cursor's column and row, and the return button at the bottom
 #define FIELD_MENU_SLOT_BOTTOM 6
@@ -119,6 +122,10 @@ struct FieldMenu {
     PrintQueue *printQueue;
     TCB *vblankTcb;
     u32 cursorFadeFrame;
+#ifdef SDK_PORT_3DS
+    // The port's quick field menu (port_cheats.h): touch only, the game going on, the upper screen left alone
+    BOOL quick;
+#endif
 };
 
 // What FieldMenu_CreateItem makes an item from
@@ -289,6 +296,14 @@ FieldMenu *FieldMenu_Create(HeapID heapId, HeapID tmpHeapId, FieldSubscreen *sub
     arc = GFL_ArcSysCreateFileHandle(ARCID_FIELD_MENU, menu->tmpHeapId);
     menuType = FieldMenu_GetMenuType(gameData, menu->eventWork, menu->zoneId);
     menu->menuType = menuType;
+#ifdef SDK_PORT_3DS
+    // (the Union Room keeps the DS's menu: its own X opens it, as the game waits)
+    menu->quick = PortQuickMenu_On() && menuType != FIELD_MENU_TYPE_UNION_ROOM;
+    if (menu->quick) {
+        menu->keyMode = FALSE;
+        menu->cursorDirty = FALSE;
+    }
+#endif
     FieldMenu_LoadResources(menu, arc, menuType, menu->msgBGSys);
     LoadFieldMenuTexts(menu, arc, menuType);
     GFL_ArcToolFree(arc);
@@ -308,6 +323,11 @@ FieldMenu *FieldMenu_Create(HeapID heapId, HeapID tmpHeapId, FieldSubscreen *sub
             ClActor_SetVisible(menu->cursor, FALSE);
         }
     }
+#ifdef SDK_PORT_3DS
+    if (menu->quick) {
+        ClActor_SetVisible(menu->cursor, FALSE);
+    }
+#endif
     GFL_NetSetIconScreen(FALSE, menu->tmpHeapId);
     return menu;
 }
@@ -359,7 +379,11 @@ void FieldMenu_Update(FieldMenu *menu) {
         if (PrintQueue_IsEmpty(menu->printQueue) == TRUE) {
             u8 i;
 
-            FieldSubscreen_LoadBackdrop(menu->subscreen, menu->tmpHeapId);
+#ifdef SDK_PORT_3DS
+            // (the quick menu leaves the upper screen to the field: its message windows stay on its BG)
+            if (!menu->quick)
+#endif
+                FieldSubscreen_LoadBackdrop(menu->subscreen, menu->tmpHeapId);
             for (i = 0; i < FIELD_MENU_SLOT_COUNT; i++) {
                 FieldMenu_FlushItem(menu, &menu->items[i]);
             }
@@ -385,11 +409,24 @@ void FieldMenu_Update(FieldMenu *menu) {
         break;
     case FIELD_MENU_STATE_WAIT_WIPE:
         if (GFL_WipeIsFinished() == TRUE) {
-            FieldSubscreen_LoadBackdrop(menu->subscreen, menu->tmpHeapId);
+#ifdef SDK_PORT_3DS
+            if (!menu->quick)
+#endif
+                FieldSubscreen_LoadBackdrop(menu->subscreen, menu->tmpHeapId);
             menu->state = FIELD_MENU_STATE_INPUT;
         }
         break;
     case FIELD_MENU_STATE_INPUT:
+#ifdef SDK_PORT_3DS
+        // (the quick menu: the keys are the player's, and a touch counts while no event runs)
+        if (menu->quick) {
+            if (PortQuickMenu_Active()) {
+                FieldMenu_UpdateTouch(menu);
+            }
+            FieldMenu_UpdateCursor(menu);
+            break;
+        }
+#endif
         FieldMenu_UpdateKeys(menu);
         FieldMenu_UpdateTouch(menu);
         FieldMenu_UpdateCursor(menu);
@@ -450,6 +487,28 @@ void FieldMenu_Update(FieldMenu *menu) {
     }
     PrintQueue_Main(menu->printQueue);
 }
+
+#ifdef SDK_PORT_3DS
+BOOL FieldMenu_IsQuick(FieldMenu *menu) {
+    return menu != NULL && menu->quick;
+}
+
+void FieldMenu_QuickClose(FieldMenu *menu) {
+    if (menu != NULL && menu->state == FIELD_MENU_STATE_INPUT) {
+        FieldMenu_SelectOrCancel(menu, TRUE);
+    }
+}
+
+void FieldMenu_QuickResume(FieldMenu *menu) {
+    if (menu != NULL && menu->quick && menu->state == FIELD_MENU_STATE_DONE) {
+        menu->cancel = FALSE;
+        menu->keyMode = FALSE;
+        ClActor_SetSequence(menu->cursor, 0);
+        ClActor_SetVisible(menu->cursor, FALSE);
+        menu->state = FIELD_MENU_STATE_INPUT;
+    }
+}
+#endif
 
 // Scrolls the actors with the BGs, hiding the icons that leave the screen
 static void FieldMenu_ScrollActors(FieldMenu *menu) {
