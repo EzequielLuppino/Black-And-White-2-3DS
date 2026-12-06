@@ -2249,31 +2249,22 @@ static u32 MulWord(u32 *dest, const u32 *a, int size, u32 word) {
     return (u32)carry;
 }
 
+// (the square of each word alone, into two words each, as the assembly does: its caller adds the cross products. A
+// whole square here counted them twice, and no signature checked, the random matchup's teams, 2026-12-06)
 static void SquareDigits(u32 *dest, const u32 *a, int size) {
     int i;
-    int j;
 
-    for (i = 0; i < 2 * size; i++) {
-        dest[i] = 0;
-    }
     for (i = 0; i < size; i++) {
-        u64 carry = 0;
+        u64 t = (u64)a[i] * a[i];
 
-        for (j = 0; j < size; j++) {
-            u64 t = (u64)a[i] * a[j] + dest[i + j] + carry;
-            dest[i + j] = (u32)t;
-            carry = t >> 32;
-        }
-        for (j = i + size; carry != 0; j++) {
-            u64 t = (u64)dest[j] + carry;
-            dest[j] = (u32)t;
-            carry = t >> 32;
-        }
+        dest[2 * i] = (u32)t;
+        dest[2 * i + 1] = (u32)(t >> 32);
     }
 }
 
 static u64 DivWords(u32 high, u32 low, u32 divisor) {
-    return (((u64)high << 32) | low) / divisor;
+    // (the quotient's low word, its high word zero, as the assembly returns it)
+    return (u32)((((u64)high << 32) | low) / divisor);
 }
 
 static u32 AddWords(u32 *dest, const u32 *a, const u32 *b, int size) {

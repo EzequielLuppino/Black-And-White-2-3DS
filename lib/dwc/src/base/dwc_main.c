@@ -461,7 +461,18 @@ u32 DWC_GetAIDBitmap(void) {
     if (sMatchRoot.fm == NULL || !DWCi_IsGetAIDValid()) {
         return 0;
     }
+#if defined(SDK_PORT_3DS)
+    /* (the list asked for first: MWCC evaluates the arguments right to left,
+     * and GCC passed netIds before DWC_GetAIDList had set it, a read at 0 as
+     * the random matchup's two games connected, 2026-12-06) */
+    {
+        int count = DWC_GetAIDList(&netIds);
+
+        return DWCi_GetAIDBitmapFromList(netIds, count);
+    }
+#else
     return DWCi_GetAIDBitmapFromList(netIds, DWC_GetAIDList(&netIds));
+#endif
 }
 
 BOOL DWC_IsValidAID(u8 netId) {
