@@ -99,6 +99,11 @@ static void IrCheck_RecvByte(IrTransfer *transfer) {
 }
 
 BOOL IrCheck_IsGenuineCard(void) {
+#ifdef SDK_PORT_3DS
+    // The port has no cartridge to ask (the game runs from the player's own dump of theirs), and its card registers
+    // answer 0: without this, no battle gave EXP (IsExpGainEnabled) and the beacons took the game for a copy
+    return TRUE;
+#endif
     IrCheck_ReadId();
     if (IrCheck_ReadId() == IR_ID) {
         return TRUE;
