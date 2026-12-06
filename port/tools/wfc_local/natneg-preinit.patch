@@ -1,0 +1,17 @@
+diff --git a/gamespy_natneg_server.py b/gamespy_natneg_server.py
+index b56fcba..046b5bd 100644
+--- a/gamespy_natneg_server.py
++++ b/gamespy_natneg_server.py
+@@ -623,7 +623,11 @@ def handle_natneg_preinit(nn, recv_data, addr, socket):
+     logger.log(logging.DEBUG, "Received pre-init command from %s:%d...", *addr)
+     logger.log(logging.DEBUG, "%s", utils.pretty_print_hex(recv_data))
+ 
+-    session = utils.get_int(recv_data[-4:], 0)
++    # Black 2 and White 2 (2026-12-05, two games through this server): the
++    # last 4 bytes are each game's own random client ID, never the same for
++    # the two, and the cookie (bytes 8 to 11), the matchup's, is: the two meet
++    # by it. (The state byte, 13, was stack garbage in both packets.)
++    session = utils.get_int(recv_data[8:12], 0)
+ 
+     # Report response
+     output = bytearray(recv_data[:-4]) + bytearray([0, 0, 0, 0])

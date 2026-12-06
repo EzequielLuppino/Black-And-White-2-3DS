@@ -21,6 +21,7 @@ void NitroPort_Log(const char *fmt, ...)
 }
 void NitroPort_GetWifiDns(uint8_t d[4]) { d[0] = 178, d[1] = 62, d[2] = 43, d[3] = 212; }
 uint16_t NitroPort_GetWifiPortShift(void) { return 0; }
+void NitroPort_ThreadCensus(const char *why) { (void)why; }
 
 static uint32_t rd16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
 static uint32_t rd32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }

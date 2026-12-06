@@ -181,6 +181,10 @@ def make_certs(d):
         save_key(os.path.join(d, "server.key"), server)
         with open(os.path.join(d, "server.der"), "wb") as f:
             f.write(cert)
+    if not os.path.exists(os.path.join(d, "pkv.key")):
+        print("making the validation server's key (1024 bits)...")
+        save_key(os.path.join(d, "pkv.key"), rsa_key(1024))
+    pkv = load_key(os.path.join(d, "pkv.key"))
     ca = load_key(os.path.join(d, "ca.key"))
     k = (ca["n"].bit_length() + 7) // 8
     with open(os.path.join(d, "wfc-ca.txt"), "w") as f:
@@ -188,6 +192,9 @@ def make_certs(d):
         f.write(f"dn {', '.join(CA_NAME)}\n")
         f.write(f"modulus {ca['n'].to_bytes(k, 'big').hex()}\n")
         f.write(f"exponent {ca['e']:06x}\n")
+        # (the key the validation server signs the teams with: Random Matchup checks the other player's team's
+        # signature, with Nintendo's key unless the port has this one; 1024 bits, exponent 65537)
+        f.write(f"pkv {pkv['n'].to_bytes(128, 'big').hex()}\n")
     print(f"{os.path.join(d, 'wfc-ca.txt')}: copy it to the game's folder on the SD card")
 
 
@@ -292,7 +299,9 @@ def validate(head, recv):
     """pkvldtprod: the Pokemon a game offers (the GTS, Random Matchup) checked before it sends them, as the games
     asked Nintendo's validation server. The request: the game's token, a NUL, a 2-byte kind, then the Pokemon of 220
     bytes each; the answer: 0 (the party is valid), a 0 word for each Pokemon, then 128 bytes of signature, which the
-    game passes on to the GTS unchecked. Here every Pokemon is accepted, as Pokemon Classic Network's server does."""
+    game passes on to the GTS unchecked, but Random Matchup's other player checks: RSA with SHA-1 over the Pokemon
+    as sent, with the key whose modulus wfc-ca.txt's pkv line gives the port. Here every Pokemon is accepted, as
+    Pokemon Classic Network's server does."""
     length = 0
     for h in head.split(b"\r\n"):
         if h.lower().startswith(b"content-length:"):
@@ -306,10 +315,15 @@ def validate(head, recv):
     nul = body.find(b"\x00")
     kind = struct.unpack("<H", body[nul + 1:nul + 3])[0] if nul >= 0 and len(body) >= nul + 3 else 0
     count = (len(body) - nul - 3) // 220 if kind in (0x0000, 0x0100) and nul >= 0 else 6
-    out = b"\x00" + b"\x00\x00\x00\x00" * max(count, 0) + b"local wfc: valid".ljust(128, b"\x00")
+    pokemon = body[nul + 3:nul + 3 + 220 * count] if nul >= 0 else b""
+    signature = sign_sha1(validate.key, pokemon) if validate.key else b"local wfc: valid".ljust(128, b"\x00")
+    out = b"\x00" + b"\x00\x00\x00\x00" * max(count, 0) + signature
     log(f"PKV  kind {kind:#06x}: {count} Pokemon, all valid")
     return (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
             % len(out) + out)
+
+
+validate.key = None
 
 
 # ------------------------------------------------------------------ the GTS (Black/White and Black 2/White 2)
@@ -729,8 +743,8 @@ def main():
     if a.command == "certs":
         make_certs(a.dir)
         return
-    if not os.path.exists(os.path.join(a.dir, "server.der")):
-        make_certs(a.dir)
+    make_certs(a.dir)
+    validate.key = load_key(os.path.join(a.dir, "pkv.key"))
     SslFront.cert = open(os.path.join(a.dir, "server.der"), "rb").read()
     SslFront.key = load_key(os.path.join(a.dir, "server.key"))
     Gts.load(a.dir)

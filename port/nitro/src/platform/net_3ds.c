@@ -30,6 +30,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 
@@ -314,11 +315,18 @@ static void dhcp(const uint8_t *b, uint32_t len)
 
 #define UDP_MAX 16
 
+/* One 3DS socket for each of the game's own UDP ports, whatever it sends to
+ * from it, and whatever comes to it handed to the game from where it came:
+ * one address and port that every peer sees the same, as a home router gives
+ * games ("full cone"). GameSpy's NAT negotiation, which joins two games for
+ * a battle or the Wi-Fi Club, learns a game's address from its server and
+ * gives it to the other game: a socket per destination showed each a
+ * different port. */
 typedef struct {
     int used, sock;
-    uint16_t cport, dport;
-    uint32_t dip;   /* where the game sends (the gateway's DNS: dns) */
-    uint32_t real;  /* where the 3DS sends */
+    uint16_t cport;
+    int dnsOnly;    /* (only lookups sent: closed once one is answered) */
+    int viaGateway; /* (a lookup sent to the gateway: its answer comes from it) */
     u64 last;
 } Udp;
 
@@ -332,32 +340,69 @@ static void udp_close(Udp *u)
     }
 }
 
+/* (PORT_NET_TRACE=1: each UDP datagram but the lookups logged, the first
+ * 600, to see the games' own traffic to each other) */
+static int sTrace;
+
+static void udp_trace(const char *dir, uint16_t cport, uint32_t ip, uint16_t port, const uint8_t *d, uint32_t len)
+{
+    static int lines;
+    char hex[3 * 48 + 1];
+    uint32_t i, n = len < 48 ? len : 48;
+
+    /* (the DNS answers left out, on 53 or the local server's shifted port) */
+    if (!sTrace || port == 53 || port == 10053 || lines >= 4000) {
+        return;
+    }
+    lines++;
+    for (i = 0; i < n; i++) {
+        snprintf(hex + 3 * i, 4, " %02x", d[i]);
+    }
+    hex[3 * n] = '\0';
+    NitroPort_Log("[udp] %s game %u, %lu.%lu.%lu.%lu:%u, %lu bytes:%s", dir, cport, (unsigned long)(ip >> 24),
+                  (unsigned long)(ip >> 16 & 255), (unsigned long)(ip >> 8 & 255), (unsigned long)(ip & 255), port,
+                  (unsigned long)len, hex);
+}
+
+static uint32_t dns_address(void)
+{
+    uint8_t dns[4];
+
+    NitroPort_GetWifiDns(dns);
+    return rd32(dns);
+}
+
 static void udp_out(uint32_t dip, uint16_t cport, uint16_t dport, const uint8_t *data, uint32_t len)
 {
     struct sockaddr_in to;
     uint32_t real = dip;
     Udp *u = NULL, *oldest = &sUdp[0];
-    int i;
+    int i, gateway = 0;
 
     if (dip == GATEWAY && dport == 53) {
-        uint8_t dns[4];
-
-        NitroPort_GetWifiDns(dns);
-        real = rd32(dns);
+        real = dns_address();
+        gateway = 1;
     } else if ((dip & ~NETMASK) == ~NETMASK || dip == 0xffffffff || (dip & NETMASK) == (GATEWAY & NETMASK)) {
+        udp_trace("dropped", cport, dip, dport, data, len);
         return; /* (broadcasts and our little network: nobody else on it) */
     }
     for (i = 0; i < UDP_MAX; i++) {
-        if (sUdp[i].used && sUdp[i].cport == cport && sUdp[i].dip == dip && sUdp[i].dport == dport) {
+        if (sUdp[i].used && sUdp[i].cport == cport) {
             u = &sUdp[i];
             break;
         }
-        if (!sUdp[i].used || sUdp[i].last < oldest->last) {
+        /* (a free slot first, whatever its time: a lookup's socket, closed
+         * at once, left its slot a recent time, and the game's own socket,
+         * older, went in its place, a new port at every heartbeat) */
+        if (oldest->used && (!sUdp[i].used || sUdp[i].last < oldest->last)) {
             oldest = &sUdp[i];
         }
     }
     if (u == NULL) {
         u = oldest;
+        if (u->used) {
+            NitroPort_Log("[net] UDP: all %d sockets busy, the game's port %u's goes", UDP_MAX, u->cport);
+        }
         udp_close(u);
         u->sock = socket(AF_INET, SOCK_DGRAM, 0);
         if (u->sock < 0) {
@@ -371,15 +416,19 @@ static void udp_out(uint32_t dip, uint16_t cport, uint16_t dport, const uint8_t 
         }
         u->used = 1;
         u->cport = cport;
-        u->dip = dip;
-        u->dport = dport;
-        u->real = real;
+        u->dnsOnly = 1;
+        u->viaGateway = 0;
     }
+    if (dport != 53) {
+        u->dnsOnly = 0;
+    }
+    u->viaGateway |= gateway;
     u->last = osGetTime();
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
     to.sin_port = htons(real_port(real, dport));
     to.sin_addr.s_addr = htonl(real);
+    udp_trace("out", cport, real, dport, data, len);
     sendto(u->sock, data, len, 0, (struct sockaddr *)&to, sizeof(to));
 }
 
@@ -400,18 +449,28 @@ static int udp_poll(void)
         }
         n = recvfrom(u->sock, buf, sizeof(buf) - 28, 0, (struct sockaddr *)&from, &flen);
         if (n > 0) {
+            uint32_t sip = ntohl(from.sin_addr.s_addr);
+            uint16_t sport = ntohs(from.sin_port), shift = NitroPort_GetWifiPortShift();
+
             busy = 1;
             u->last = now;
-            /* (the answer from where the game sent: the gateway's DNS
-             * answers as the gateway) */
-            send_udp(u->dip, u->dport, CLIENT, u->cport, buf, (uint32_t)n);
-            if (u->dport == 53) {
+            /* (as the game addressed it: the DNS server's low ports moved
+             * up, and the gateway answering for the DNS server) */
+            if (shift != 0 && sip == dns_address() && sport >= shift && sport - shift < 1024) {
+                sport = (uint16_t)(sport - shift);
+            }
+            if (u->viaGateway && sip == dns_address() && sport == 53) {
+                sip = GATEWAY;
+            }
+            udp_trace("in", u->cport, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), buf, (uint32_t)n);
+            send_udp(sip, sport, CLIENT, u->cport, buf, (uint32_t)n);
+            if (u->dnsOnly && sport == 53) {
                 /* (a lookup is one question and its answer: the socket goes
                  * at once, the 3DS's are few, 2026-12-05: the GTS's lookups
                  * left none for its validation server's connection) */
                 udp_close(u);
             }
-        } else if (now - u->last > 15000) {
+        } else if (now - u->last > 30000) {
             udp_close(u);
         }
     }
@@ -749,6 +808,7 @@ static int tcp_poll(void)
             } else if (n == 0) {
                 t->serverEof = 1;
             } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                NitroPort_Log("[net] TCP recv: errno %d", errno);
                 tcp_abort(i, "the server's side broke");
                 continue;
             }
@@ -961,6 +1021,7 @@ void NitroPort_NetStart(const uint8_t stationMac[6], const uint8_t apMac[6])
 {
     memcpy(sStation, stationMac, 6);
     memcpy(sAp, apMac, 6);
+    sTrace = getenv("PORT_NET_TRACE") != NULL && atoi(getenv("PORT_NET_TRACE")) != 0;
     if (!sThreadStarted) {
         s32 prio = 0x30;
 
@@ -973,7 +1034,26 @@ void NitroPort_NetStart(const uint8_t stationMac[6], const uint8_t apMac[6])
          * seconds: the game's DNS answers came after it had given up) */
         sNetThread = threadCreate(net_thread, NULL, 64 * 1024, prio - 1, -2, false);
         if (sNetThread == NULL) {
+            /* (why: the process's threads against its limit; then once more
+             * with a smaller stack, which is plenty for this thread) */
+            Handle limit;
+            ResourceLimitType type = RESLIMIT_THREAD;
+            s64 now = -1, most = -1;
+
+            if (R_SUCCEEDED(svcGetResourceLimit(&limit, CUR_PROCESS_HANDLE))) {
+                svcGetResourceLimitCurrentValues(&now, limit, &type, 1);
+                svcGetResourceLimitLimitValues(&most, limit, &type, 1);
+                svcCloseHandle(limit);
+            }
+            NitroPort_Log("[net] no thread for the network (threads %d of %d); again with a 16 KB stack", (int)now,
+                          (int)most);
+            sNetThread = threadCreate(net_thread, NULL, 16 * 1024, prio - 1, -2, false);
+        }
+        if (sNetThread == NULL) {
+            extern void NitroPort_ThreadCensus(const char *why);
+
             NitroPort_Log("[net] no thread for the network");
+            NitroPort_ThreadCensus("no network thread");
             return;
         }
         sThreadStarted = 1;

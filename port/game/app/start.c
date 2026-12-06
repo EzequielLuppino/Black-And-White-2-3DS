@@ -59,9 +59,9 @@ void NitroPort_Start(const char *pakPath, const char *manifestPath, const char *
     firmware.macAddress[0] = 0x00;
     firmware.macAddress[1] = 0x09;
     firmware.macAddress[2] = 0xBF;
-    firmware.macAddress[3] = 0x00;
-    firmware.macAddress[4] = 0x00;
-    firmware.macAddress[5] = 0x01;
+    NitroPortPlatform_MacTail(&firmware.macAddress[3]);
+    NitroPort_Log("[pokebw2] the DS's MAC address 00:09:bf:%02x:%02x:%02x", firmware.macAddress[3],
+                  firmware.macAddress[4], firmware.macAddress[5]);
     NitroPort_BootFirmware(&firmware);
 
     /* The port has no cartridge, so the ROM header's tables are empty. Every

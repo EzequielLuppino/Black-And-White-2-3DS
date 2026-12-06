@@ -607,8 +607,10 @@ static void handle(int c)
             snprintf(full, sizeof(full), "%s/%s", DEBUG_DATA_DIR, path + 1);
             receive_file(c, full, length);
             Net_NoteCmd();
-        } else if (strcmp(path, "/env.txt") == 0 || strcmp(path, "/settings.txt") == 0) {
-            /* (settings.txt: the player's settings, read at the next start) */
+        } else if (strcmp(path, "/env.txt") == 0 || strcmp(path, "/settings.txt") == 0 ||
+                   strcmp(path, "/wfc-ca.txt") == 0) {
+            /* (settings.txt: the player's settings, read at the next start;
+             * wfc-ca.txt: the local WFC server's keys, port/tools/wfc_local) */
             char full[96];
 
             snprintf(full, sizeof(full), "%s/%s", DEBUG_DATA_DIR, path + 1);

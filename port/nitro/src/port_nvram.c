@@ -116,6 +116,11 @@ typedef struct {
 static WfcCa sCa;
 static char sCaDn[256];
 static u8 sCaModulus[256], sCaExponent[8];
+/* (the "pkv <hex>" line: the modulus, 128 bytes, of the key the same server
+ * signs the teams it validates with, for Random Matchup's check of the other
+ * player's team; Nintendo's key without it) */
+static u8 sPkvKey[128];
+static int sPkvKeyLen;
 
 static int hex_bytes(const char *s, u8 *out, int max)
 {
@@ -153,9 +158,16 @@ void NitroPort_LoadWfcCa(const char *path)
             sCa.modulus_len = hex_bytes(line + 8, sCaModulus, sizeof(sCaModulus));
         } else if (strncmp(line, "exponent ", 9) == 0) {
             sCa.exponent_len = hex_bytes(line + 9, sCaExponent, sizeof(sCaExponent));
+        } else if (strncmp(line, "pkv ", 4) == 0) {
+            sPkvKeyLen = hex_bytes(line + 4, sPkvKey, sizeof(sPkvKey));
         }
     }
     fclose(f);
+    if (sPkvKeyLen == (int)sizeof(sPkvKey)) {
+        NitroPort_Log("[wfc] the teams' signatures checked with the server's own key");
+    } else {
+        sPkvKeyLen = 0;
+    }
     if (sCaDn[0] == '\0' || sCa.modulus_len < 64 || sCa.exponent_len == 0) {
         NitroPort_Log("[wfc] %s: no whole certificate authority in it (dn, modulus, exponent)", path);
         sCa.modulus_len = 0;
@@ -170,6 +182,11 @@ void NitroPort_LoadWfcCa(const char *path)
 void *NitroPort_WfcCa(void)
 {
     return sCa.modulus_len != 0 ? &sCa : NULL;
+}
+
+const u8 *NitroPort_WfcPkvKey(void)
+{
+    return sPkvKeyLen != 0 ? sPkvKey : NULL;
 }
 
 static u16 sPortShift;

@@ -71,6 +71,14 @@ void NitroPort_NoteFrame(void);
 
 static FILE *sLog;
 static LightLock sLogLock, sLogFlushLock;
+/* (PORT_LOG_SYNC: the stall watcher's lines when another thread holds the
+ * log's lock, in log-stall.txt, opened with the log: a thread stopped while it
+ * held the lock silenced the watcher, whose report of a crashed random
+ * matchup ended after its first line, 2026-12-06. The line the holder was
+ * writing is said there too) */
+static FILE *sLogStall;
+static const char *volatile sLogHolder;
+static Thread sStallWatch;
 /* (the [present] line: upper screens composed by the GPU and by the CPU) */
 static uint32_t sGpuComposedFrames, sCpuComposedFrames;
 /* (why a frame wasn't: off, capture plan, screens not the GPU's, engine A
@@ -223,7 +231,28 @@ void NitroPort_Log(const char *fmt, ...)
                     return;
                 }
             }
-            LightLock_Lock(&sLogLock);
+            if (sLogStall != NULL && sStallWatch != NULL && threadGetCurrent() == sStallWatch &&
+                LightLock_TryLock(&sLogLock) != 0) {
+                static const char *toldHolder;
+                const char *holder = sLogHolder;
+
+                if (holder != toldHolder) {
+                    toldHolder = holder;
+                    fprintf(sLogStall, "[stall] the log's lock held, writing \"%.60s\"\n",
+                            holder != NULL ? holder : "?");
+                }
+                va_start(args, fmt);
+                vfprintf(sLogStall, fmt, args);
+                va_end(args);
+                fputc('\n', sLogStall);
+                fflush(sLogStall);
+                fsync(fileno(sLogStall));
+                return;
+            }
+            if (sStallWatch == NULL || threadGetCurrent() != sStallWatch || sLogStall == NULL) {
+                LightLock_Lock(&sLogLock);
+            }
+            sLogHolder = fmt;
             va_start(args, fmt);
             if (sLog != NULL) {
                 vfprintf(sLog, fmt, args);
@@ -232,6 +261,7 @@ void NitroPort_Log(const char *fmt, ...)
                 fsync(fileno(sLog));
             }
             va_end(args);
+            sLogHolder = NULL;
             LightLock_Unlock(&sLogLock);
             return;
         }
@@ -5763,6 +5793,8 @@ int main(int argc, char **argv)
     remove(DATA_DIR "/log-prev.txt");
     rename(LOG_PATH, DATA_DIR "/log-prev.txt");
     sLog = fopen(LOG_PATH, "w");
+    remove(DATA_DIR "/log-stall.txt");
+    sLogStall = fopen(DATA_DIR "/log-stall.txt", "w");
     if (sLog != NULL) {
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
@@ -6154,6 +6186,18 @@ int main(int argc, char **argv)
      * port that isn't done yet, and then the HOME menu must still work. */
     while (aptMainLoop()) {
         svcSleepThread(1000000000LL);
+#if PORT_DEBUG
+        {
+            /* (the threads' census every 30 s: a thread left over each time
+             * something runs shows as a count that grows) */
+            extern void NitroPort_ThreadCensus(const char *why);
+            static int censusTick;
+
+            if (censusTick++ % 30 == 0) {
+                NitroPort_ThreadCensus("every 30 s");
+            }
+        }
+#endif
         GpuHangWatch();
         LogFlush();
         if (sFrame != lastFrame) {

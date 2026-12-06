@@ -121,6 +121,13 @@ uint64_t NitroPortPlatform_WorkTicks(void)
     return (uint64_t)clock() * (1000000000ULL / CLOCKS_PER_SEC);
 }
 
+void NitroPortPlatform_MacTail(unsigned char tail[3])
+{
+    tail[0] = 0x00;
+    tail[1] = 0x00;
+    tail[2] = 0x01;
+}
+
 void NitroPortPlatform_Sleep(uint32_t microseconds)
 {
     struct timespec t;
@@ -157,4 +164,10 @@ uint32_t NitroPort_NetTake(void *frame, uint32_t max)
     (void)frame;
     (void)max;
     return 0;
+}
+
+/* (the 3DS's thread census: nothing on the PC) */
+void NitroPort_ThreadCensus(const char *why)
+{
+    (void)why;
 }

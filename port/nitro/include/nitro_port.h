@@ -277,6 +277,13 @@ typedef struct NitroPortFirmware {
  * game's main (and OS_Init). */
 void NitroPort_BootFirmware(const NitroPortFirmware *firmware);
 
+/* The last three bytes of the DS's MAC address, after Nintendo's 00:09:BF:
+ * the same on one machine from run to run, different between machines (the
+ * 3DS's console-unique hash). Two copies with one MAC are one player to the
+ * game's matchups: a random matchup between them never got past its first
+ * exchange, 2026-12-06. */
+void NitroPortPlatform_MacTail(unsigned char tail[3]);
+
 /* The touch screen calibration NitroPort_BootFirmware stores maps a screen
  * position (x, y) to raw readings (x, y) * NITRO_PORT_TP_RAW_SCALE, so a
  * touch-screen ARM7 service reports raw values in that scale. */

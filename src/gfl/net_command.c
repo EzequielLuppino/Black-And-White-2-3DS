@@ -10,6 +10,33 @@
 #include "gfl/std.h"
 
 #define COMMAND_TABLE_MAX 4
+
+#if defined(SDK_PORT_3DS)
+#include "nitro/os.h"
+
+// The port: a command for a table not added yet, kept a while and passed on when its table is added. The game sends a
+// command as soon as its next screen is up and drops one whose table isn't there; two DS systems load a screen in
+// the same time, but the port's machines don't, and the random matchup's players each waited for the other's
+// message after their battle, the faster one's sent before the slower had its table, 2026-12-06.
+#define HELD_COMMAND_MAX 8
+#define HELD_COMMAND_SIZE 256
+#define HELD_COMMAND_SECONDS 10
+
+typedef struct {
+    u64 tick;
+    NetHandle *handle;
+    int netId;
+    int command;
+    int size;
+    u8 data[HELD_COMMAND_SIZE];
+} HeldCommand;
+
+static HeldCommand sHeldCommands[HELD_COMMAND_MAX];
+static int sHeldCommandCount;
+
+static void NetCommand_Hold(int netId, int command, int size, const void *data, NetHandle *handle);
+static void NetCommand_PassHeld(int base);
+#endif
 #define HUGE_SEND_MAX 5
 // The packet header and the command's header, which a chunk leaves room for
 #define _HUGEDATA_DIFFBYTE 12
@@ -139,6 +166,9 @@ void NetCommand_AddTable(int base, const void *list, int listNum, void *work) {
                 _pCommandWork->tables[i].list = list;
                 _pCommandWork->tables[i].listNum = listNum;
                 _pCommandWork->tables[i].work = work;
+#if defined(SDK_PORT_3DS)
+                NetCommand_PassHeld(base);
+#endif
                 return;
             }
         }
@@ -237,6 +267,11 @@ void NetCommand_Dispatch(int netId, int netIds, int command, int size, void *dat
             if (callback != NULL) {
                 callback(netId, size, data, NetCommand_GetWork(command), handle);
             }
+#if defined(SDK_PORT_3DS)
+            else if (NetCommand_FindTable(command) == NULL) {
+                NetCommand_Hold(netId, command, size, data, handle);
+            }
+#endif
         }
     }
 }
@@ -402,3 +437,52 @@ void NetCommand_UpdateHugeSend(void) {
     }
     NetCommand_SendHugeHeader();
 }
+
+#if defined(SDK_PORT_3DS)
+static void NetCommand_Hold(int netId, int command, int size, const void *data, NetHandle *handle) {
+    HeldCommand *held;
+
+    if ((command & 0xff00) == 0 || size < 0 || size > HELD_COMMAND_SIZE) {
+        return;
+    }
+    if (sHeldCommandCount == HELD_COMMAND_MAX) {
+        // (the oldest dropped)
+        MI_CpuCopy8(&sHeldCommands[1], &sHeldCommands[0], sizeof(HeldCommand) * (HELD_COMMAND_MAX - 1));
+        sHeldCommandCount--;
+    }
+    held = &sHeldCommands[sHeldCommandCount++];
+    held->tick = OS_GetTick();
+    held->handle = handle;
+    held->netId = netId;
+    held->command = command;
+    held->size = size;
+    if (size != 0 && data != NULL) {
+        MI_CpuCopy8(data, held->data, size);
+    }
+}
+
+static void NetCommand_PassHeld(int base) {
+    u64 now = OS_GetTick();
+    int i = 0;
+
+    while (i < sHeldCommandCount) {
+        HeldCommand held = sHeldCommands[i];
+        BOOL fresh = OS_TicksToSeconds(now - held.tick) < HELD_COMMAND_SECONDS;
+
+        if (fresh && (held.command & 0xff00) != base) {
+            i++;
+            continue;
+        }
+        MI_CpuCopy8(&sHeldCommands[i + 1], &sHeldCommands[i], sizeof(HeldCommand) * (sHeldCommandCount - i - 1));
+        sHeldCommandCount--;
+        if (fresh) {
+            void (*callback)(int netId, int size, const void *data, void *work, NetHandle *handle) =
+                NetCommand_GetCallback(held.command);
+
+            if (callback != NULL) {
+                callback(held.netId, held.size, held.data, NetCommand_GetWork(held.command), held.handle);
+            }
+        }
+    }
+}
+#endif

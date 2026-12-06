@@ -12,6 +12,7 @@
 #include <nitro_port.h>
 
 #include <string.h>
+#include <stdlib.h>
 #include <time.h>
 
 /* The commands and results, as nitro/rtc.h names them */
@@ -78,6 +79,11 @@ void NitroPort_HandleRtc(int tag, u32 data, BOOL err)
         /* (a recording's or a playback's clock: NitroPort_ReplayClock) */
         if (NitroPort_ReplayClock(&replay)) {
             seconds = (time_t)replay;
+        } else if (getenv("PORT_RTC_MINUTES") != NULL) {
+            /* (PORT_RTC_MINUTES=N in env.txt, for testing: the DS's clock
+             * that many minutes ahead of the 3DS's, past a game's wait such
+             * as Random Matchup's hour after a lost connection) */
+            seconds += (time_t)atol(getenv("PORT_RTC_MINUTES")) * 60;
         }
 
         if (seconds == (time_t)-1 || !(local = localtime(&seconds))) {

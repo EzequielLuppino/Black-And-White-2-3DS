@@ -28,6 +28,14 @@ typedef pthread_t *Thread;
 static inline Thread threadCreate(void (*f)(void *), void *a, size_t st, int pr, int core, int det) {
     static pthread_t t; (void)st; (void)pr; (void)core; (void)det; pthread_create(&t, 0, (void *(*)(void *))f, a); return &t; }
 static inline int threadJoin(Thread t, u64 ns) { (void)ns; return t ? pthread_join(*t, NULL) : 0; }
+#define R_SUCCEEDED(r) ((r) >= 0)
+#define CUR_PROCESS_HANDLE 0xFFFF8001
+typedef int ResourceLimitType;
+#define RESLIMIT_THREAD 2
+static inline Result svcGetResourceLimit(Handle *h, Handle p) { (void)h; (void)p; return -1; }
+static inline Result svcGetResourceLimitCurrentValues(s64 *v, Handle h, ResourceLimitType *t, int n) { (void)v; (void)h; (void)t; (void)n; return -1; }
+static inline Result svcGetResourceLimitLimitValues(s64 *v, Handle h, ResourceLimitType *t, int n) { (void)v; (void)h; (void)t; (void)n; return -1; }
+static inline Result svcCloseHandle(Handle h) { (void)h; return 0; }
 static inline Result svcGetThreadPriority(s32 *p, Handle h) { (void)h; *p = 0x30; return 0; }
 static inline Result socInit(u32 *c, u32 s) { (void)c; (void)s; return 0; }
 static inline void aptSetSleepAllowed(int a) { (void)a; }

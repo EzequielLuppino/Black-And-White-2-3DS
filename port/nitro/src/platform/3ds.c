@@ -143,6 +143,45 @@ void NitroPortPlatform_FiberStack(const NitroPortFiber *fiber, uintptr_t *top, u
     *top = fiber->stack != NULL ? (uintptr_t)fiber->stack + fiber->stackSize : 0;
 }
 
+/* Every thread of the process: its id, priority and core, for finding what
+ * uses the 3DS's 32 (the network's thread not starting, 2026-12-05) */
+void NitroPort_ThreadCensus(const char *why)
+{
+    u32 ids[64];
+    s32 count = 0, i;
+
+    /* (a count past the array is nonsense: Azahar's, with ids of 0, flooded
+     * the log, 2026-12-05) */
+    if (R_FAILED(svcGetThreadList(&count, ids, 64, CUR_PROCESS_HANDLE)) || count < 0 || count > 64) {
+        return;
+    }
+    {
+        Handle limit;
+        ResourceLimitType type = RESLIMIT_THREAD;
+        s64 used = -1, most = -1;
+
+        if (R_SUCCEEDED(svcGetResourceLimit(&limit, CUR_PROCESS_HANDLE))) {
+            svcGetResourceLimitCurrentValues(&used, limit, &type, 1);
+            svcGetResourceLimitLimitValues(&most, limit, &type, 1);
+            svcCloseHandle(limit);
+        }
+        NitroPort_Log("[threads] %s: %ld threads alive; the limit counts %d of %d", why, (long)count, (int)used,
+                      (int)most);
+    }
+    for (i = 0; i < count; i++) {
+        Handle h;
+        s32 prio = -1, core = -9;
+
+        if (R_FAILED(svcOpenThread(&h, CUR_PROCESS_HANDLE, ids[i]))) {
+            continue;
+        }
+        svcGetThreadPriority(&prio, h);
+        svcGetThreadIdealProcessor(&core, h);
+        svcCloseHandle(h);
+        NitroPort_Log("[threads]   id %lu prio 0x%02lx core %ld", (unsigned long)ids[i], (unsigned long)prio, (long)core);
+    }
+}
+
 /* The program can watch every new thread (to install its crash handler). */
 __attribute__((weak)) void NitroPort_PlatformThreadStarted(void)
 {
@@ -248,6 +287,28 @@ uint64_t NitroPortPlatform_Ticks(void)
 double NitroPortPlatform_TicksToMs(uint64_t ticks)
 {
     return (double)ticks * (1000.0 / SYSCLOCK_ARM11);
+}
+
+void NitroPortPlatform_MacTail(unsigned char tail[3])
+{
+    u64 hash = 0;
+
+    if (R_SUCCEEDED(cfguInit())) {
+        /* (salted with the game's code: the hash, not the console's ID) */
+        if (R_FAILED(CFGU_GenHashConsoleUnique(0x49524542, &hash))) {
+            hash = 0;
+        }
+        cfguExit();
+    }
+    if (hash == 0) {
+        tail[0] = 0x00;
+        tail[1] = 0x00;
+        tail[2] = 0x01;
+        return;
+    }
+    tail[0] = (unsigned char)(hash >> 40);
+    tail[1] = (unsigned char)(hash >> 48);
+    tail[2] = (unsigned char)(hash >> 56);
 }
 
 void NitroPortPlatform_Sleep(uint32_t microseconds)
