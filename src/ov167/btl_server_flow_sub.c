@@ -505,6 +505,11 @@ void AddExpAndEVs(BtlServerFlow *flow, BattleParty *party, BattleMon *defeated, 
     if (BtlSetup_GetBattleType(flow->mainModule) == BTL_TYPE_TRAINER) {
         baseExp = baseExp * 15 / 10;
     }
+#ifdef SDK_PORT_3DS
+    {
+        // The port's party Exp. Share: the whole experience, before an Exp. Share's half is taken
+        u32 partyShareExp = baseExp / 2;
+#endif
     for (i = 0; i < 6; i++) {
         MI_CpuFill8(&entries[i], 0, sizeof(BtlFlowExpEntry));
     }
@@ -552,6 +557,21 @@ void AddExpAndEVs(BtlServerFlow *flow, BattleParty *party, BattleMon *defeated, 
             }
         }
     }
+#ifdef SDK_PORT_3DS
+        // The port's cheat: every Pokemon standing that got nothing has half, as the later games' Exp. Share gives
+        if (PortCheats_PartyExpShare()) {
+            if (partyShareExp == 0) {
+                partyShareExp = 1;
+            }
+            for (j = 0; j < numMons; j++) {
+                mon = GetBattleMonFromParty(party, j);
+                if (!IsFainted(mon) && entries[j].exp == 0) {
+                    entries[j].exp = partyShareExp;
+                }
+            }
+        }
+    }
+#endif
     for (i = 0; i < numMons; i++) {
         entry = &entries[i];
         if (entries[i].exp != 0) {

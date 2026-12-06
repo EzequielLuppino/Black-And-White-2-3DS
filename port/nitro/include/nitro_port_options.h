@@ -23,6 +23,7 @@ enum {
     NITRO_OPT_CHEAT_SKIP_NICKNAME, /* 0 off, 1 on: no nickname question after a capture */
     NITRO_OPT_CHEAT_CAPTURE_EXP, /* 0 off, 1 on: a capture gives EXP as a defeat does */
     NITRO_OPT_CHEAT_EXP_MULTIPLIER, /* 0 off, 1 to 5: EXP times 2 to the power of it (x2 to x32) */
+    NITRO_OPT_CHEAT_EXP_SHARE,   /* 0 off, 1 on: the party's Pokemon that didn't battle get half the EXP */
     NITRO_OPT_COUNT
 };
 

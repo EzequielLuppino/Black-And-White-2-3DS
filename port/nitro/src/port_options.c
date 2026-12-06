@@ -48,6 +48,9 @@ static const struct {
                                       "Cheat: a capture gives the party EXP, as defeating the Pokemon would: 0 off, 1 on." },
     [NITRO_OPT_CHEAT_EXP_MULTIPLIER] = { "cheat_exp_multiplier", 6, 0,
                                          "Cheat: the EXP battles give, multiplied: 0 off, 1 x2, 2 x4, 3 x8, 4 x16, 5 x32." },
+    [NITRO_OPT_CHEAT_EXP_SHARE] = { "cheat_exp_share", 2, 0,
+                                    "Cheat: the party's Pokemon that didn't battle get half the EXP, as with the later "
+                                    "games' Exp. Share: 0 off, 1 on." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

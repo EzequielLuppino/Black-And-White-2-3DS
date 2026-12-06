@@ -51,6 +51,7 @@ enum {
     ROW_SKIP_NICKNAME,
     ROW_CAPTURE_EXP,
     ROW_EXP_MULTIPLIER,
+    ROW_EXP_SHARE,
     ROW_FPS_COUNTER,
     ROW_PC,
     ROW_HEAL,
@@ -75,6 +76,7 @@ static const struct {
     [ROW_SKIP_NICKNAME] = { "No nickname question", NITRO_OPT_CHEAT_SKIP_NICKNAME },
     [ROW_CAPTURE_EXP] = { "EXP for captures", NITRO_OPT_CHEAT_CAPTURE_EXP },
     [ROW_EXP_MULTIPLIER] = { "EXP multiplier", NITRO_OPT_CHEAT_EXP_MULTIPLIER },
+    [ROW_EXP_SHARE] = { "Exp. Share for the party", NITRO_OPT_CHEAT_EXP_SHARE },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
     [ROW_PC] = { "Use the PC", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
@@ -84,7 +86,7 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 16. */
+/* The list: from the upper screen's top left, 8 rows shown of the 17. */
 
 /* A Pokemon Center's PC, as pressing A at one: its global script (the
  * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
@@ -369,6 +371,11 @@ BOOL PortCheats_CaptureExp(void)
 u32 PortCheats_MultiplyExp(u32 exp)
 {
     return exp << NitroPort_Option(NITRO_OPT_CHEAT_EXP_MULTIPLIER);
+}
+
+BOOL PortCheats_PartyExpShare(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_EXP_SHARE) != 0;
 }
 
 BOOL PortCheats_QuickStart(void)

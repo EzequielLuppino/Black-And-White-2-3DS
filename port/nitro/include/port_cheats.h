@@ -34,6 +34,8 @@ BOOL PortCheats_SkipNickname(void);
 BOOL PortCheats_CaptureExp(void);
 /* The EXP a battle gives, times the multiplier (x1 when off). */
 u32 PortCheats_MultiplyExp(u32 exp);
+/* The party's Pokemon that didn't battle get half the EXP. */
+BOOL PortCheats_PartyExpShare(void);
 /* Whether the start goes straight to the saved game (on, a save there, and L
  * not held). */
 BOOL PortCheats_QuickStart(void);
