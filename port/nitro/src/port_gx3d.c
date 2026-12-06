@@ -2318,12 +2318,27 @@ static inline __attribute__((always_inline)) void stage_polygon(unsigned kind,Ge
 /* (the geometry thread) Until the second stage has caught up so far: the
  * jobs before 'job' done. Without a thread of its own (the replay), done
  * here. */
+/* Whether the second stage's thread has started (1), or the geometry
+ * thread has taken its work over (2) because it hadn't after a second of
+ * waiting: in Azahar the thread, on core 3, sometimes never ran, and the
+ * game stopped at its first 3D scene (2026-12-06). Only one of the two
+ * ever sets it. */
+static volatile int sStageBStarted;
 static void stageb_wait_for(uint32_t job)
 {
+    unsigned waits=0;
     while((int32_t)(__atomic_load_n(&sJobRead,__ATOMIC_ACQUIRE)-job)<0){
         if(sStageBWait==NULL){static const int stop=0;stageb_run(&stop);continue;}
         if(__atomic_load_n(&sStageBSleeping,__ATOMIC_ACQUIRE) && sStageBWake)sStageBWake();
         NITRO_WHERE(1,"geometry: waits for stage B");
+        if(++waits>=50){
+            int expected=0;
+            if(__atomic_compare_exchange_n(&sStageBStarted,&expected,2,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){
+                NitroPort_Log("[gx3d] the second stage's thread never started: its work on the geometry thread");
+                sStageBWait=NULL;sStageBWake=NULL;
+                continue;
+            }
+        }
         NitroPortPlatform_Sleep(20);
     }
 }
@@ -2378,6 +2393,9 @@ static void stageb_queue_swap(uint32_t param,int skip)
     sSwapJobsMade++;
     __atomic_store_n(&sJobWrite,sJobWrite+1u,__ATOMIC_RELEASE);
     if(__atomic_load_n(&sStageBSleeping,__ATOMIC_ACQUIRE) && sStageBWake)sStageBWake();
+    /* (its work taken over, stageb_wait_for: the scene finished now, as the
+     * thread would have) */
+    if(__atomic_load_n(&sStageBStarted,__ATOMIC_ACQUIRE)==2)stageb_wait_for(sJobWrite);
 }
 /* The second stage's loop: every job there is, then (running) sleep until
  * woken, or (not running) return. */
@@ -2416,6 +2434,9 @@ static void stageb_run(const volatile int *running)
 }
 void NitroPort_Gx3dStageBMain(const volatile int *running)
 {
+    int expected=0;
+    /* (too late: the geometry thread has its work) */
+    if(!__atomic_compare_exchange_n(&sStageBStarted,&expected,1,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST))return;
     stageb_run(running);
 }
 void NitroPort_Gx3dStartStageB(void (*wait)(void),void (*wake)(void))
