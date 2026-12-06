@@ -30,10 +30,24 @@ Everything the program writes is in `sdmc:/3ds/Black-And-White-2-3DS/`:
   A save made by v0.1.x, whose layout was the port's own, is converted the first time it loads, and the original
   is kept as `black2.sav.old-layout`.
 - `settings.txt`: the settings, a `name value` line each: the game file's path (`game_file`; delete the path to
-  choose again), the FPS counter (`fps_counter 1`), the lower screen as a menu (`lower_menu`, in progress), and
-  the Nintendo Wi-Fi Connection server (`wfc_dns`, `wfc_port_shift`, below).
+  choose again), the FPS counter (`fps_counter 1`), the lower screen as a menu (`lower_menu`, in progress), the
+  Nintendo Wi-Fi Connection server (`wfc_dns`, `wfc_port_shift`, below), and the extras below (`quick_menu`,
+  `quick_start` and the `cheat_` switches), which the cheat menu also sets.
 - `nvram.bin`: the DS's Wi-Fi settings and Wi-Fi user ID, which keep your friend code from one start to the next.
 - `log.txt`, and the run before as `log-prev.txt`: attach them to bug reports.
+
+## Extras
+
+- **Quick X menu** (on unless `quick_menu 0`): X shows the field menu (Pokémon, Pokédex, Bag and the rest) on the
+  lower screen without stopping the game. Touch an entry to open it; X again, or its return button, hides it. It
+  goes dark during cutscenes and conversations. The Union Room keeps the DS's menu.
+- **Cheat menu**: touch the C-Gear's centre, in the field. It's a list on the upper screen in the game's own
+  windows: switches for the quick X menu, quick start, no wild encounters, walking through walls while R is held,
+  healing on entering a Pokémon Center, 5% shiny odds, no nickname question after a capture, EXP for captures and
+  the FPS counter; and, at once, healing the party, money, 99 Rare Candies and 99 Master Balls. The switches stay
+  on from one start to the next. The C-Gear isn't there in battles or online, so none of it reaches them.
+- **Quick start** (in the cheat menu): straight into the saved game, past the logos, the title and its menu. Hold
+  L while the game starts to get them back (for Mystery Gift, for instance).
 
 ## Nintendo Wi-Fi Connection
 
