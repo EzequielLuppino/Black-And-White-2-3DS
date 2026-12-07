@@ -157,6 +157,14 @@ void GX_BeginLoadBGExtPltt(void) {
 }
 
 void GX_LoadBGExtPltt(const void *src, u32 offset, u32 size) {
+#if defined(SDK_PORT_3DS)
+    // With no bank mapped for BG extended palettes, the base is 0 and the DS's copy lands in its ITCM mirror at address 0, where
+    // nothing reads it. On the 3DS address 0 is unmapped and the copy is a data abort (the Pokestar Studios
+    // premiere loads such a palette), so the port drops it: the DS doesn't show it either.
+    if (sBGExtPlttLCDCBlk == 0) {
+        return;
+    }
+#endif
     GXi_DmaCopy32Async(GXi_DmaId, src, (void *)(sBGExtPlttLCDCBlk + offset - sBGExtPlttLCDCOffset), size, NULL, NULL);
 }
 
@@ -184,6 +192,14 @@ void GX_BeginLoadOBJExtPltt(void) {
 }
 
 void GX_LoadOBJExtPltt(const void *src, u32 offset, u32 size) {
+#if defined(SDK_PORT_3DS)
+    // With no bank mapped for OBJ extended palettes, the base is 0 and the DS's copy lands in its ITCM mirror at address 0, where
+    // nothing reads it. On the 3DS address 0 is unmapped and the copy is a data abort (the Pokestar Studios
+    // premiere loads such a palette), so the port drops it: the DS doesn't show it either.
+    if (sOBJExtPlttLCDCBlk == 0) {
+        return;
+    }
+#endif
     GXi_DmaCopy32Async(GXi_DmaId, src, (void *)(sOBJExtPlttLCDCBlk + offset), size, NULL, NULL);
 }
 
