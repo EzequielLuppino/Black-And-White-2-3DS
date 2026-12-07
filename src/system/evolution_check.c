@@ -11,6 +11,9 @@
 #include "pml/personal.h"
 #include "pml/poke_party.h"
 #include "system/rtc.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // Whether a Pokémon evolves, by its species' evolution table. The ROM's string names the file shinka_check.c. The
 // functions' and the zone lists' names are swan's (https://github.com/ds-pokemon-hacking/swan, GPL-3.0)
@@ -86,11 +89,30 @@ u16 CheckEvolveSpecies(PokeParty *party, PartyPkm *pkm, u32 mode, u32 param, u8 
                     result = evo[i].species;
                 }
                 break;
+#ifdef SDK_PORT_3DS
+            // The port's cheat: the trade evolutions on a level-up. The item one keeps its item, which the
+            // evolution takes as a trade's does; Karrablast and Shelmet need no partner. Kadabra's pass through an
+            // Everstone above is a trade's, so an Everstone stops it here
+            case EVO_METHOD_TRADE:
+            case EVO_METHOD_TRADE_WITH_SPECIES:
+                if (PortCheats_TradeEvolution() && holdEffect != HOLD_EFFECT_NO_EVOLVE) {
+                    result = evo[i].species;
+                }
+                break;
+            case EVO_METHOD_TRADE_WITH_ITEM:
+                if (PortCheats_TradeEvolution() && item == evo[i].param) {
+                    result = evo[i].species;
+                }
+                break;
+            case EVO_METHOD_ITEM:
+                break;
+#else
             case EVO_METHOD_TRADE:
             case EVO_METHOD_TRADE_WITH_ITEM:
             case EVO_METHOD_TRADE_WITH_SPECIES:
             case EVO_METHOD_ITEM:
                 break;
+#endif
             case EVO_METHOD_LEVEL_ATK_GT_DEF:
                 if (evo[i].param <= level && PokeParty_GetParam(pkm, PKM_PARAM_ATTACK, NULL) >
                                                  PokeParty_GetParam(pkm, PKM_PARAM_DEFENSE, NULL)) {

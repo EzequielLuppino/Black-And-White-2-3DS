@@ -55,6 +55,7 @@ enum {
     ROW_CAPTURE_EXP,
     ROW_EXP_MULTIPLIER,
     ROW_EXP_SHARE,
+    ROW_TRADE_EVOLUTION,
     ROW_FPS_COUNTER,
     ROW_PC,
     ROW_HEAL,
@@ -80,6 +81,7 @@ static const struct {
     [ROW_CAPTURE_EXP] = { "EXP for captures", NITRO_OPT_CHEAT_CAPTURE_EXP },
     [ROW_EXP_MULTIPLIER] = { "EXP multiplier", NITRO_OPT_CHEAT_EXP_MULTIPLIER },
     [ROW_EXP_SHARE] = { "Exp. Share for the party", NITRO_OPT_CHEAT_EXP_SHARE },
+    [ROW_TRADE_EVOLUTION] = { "Trade evolutions by level-up", NITRO_OPT_CHEAT_TRADE_EVOLUTION },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
     [ROW_PC] = { "Use the PC", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
@@ -89,7 +91,7 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 17. */
+/* The list: from the upper screen's top left, 8 rows shown of the 18. */
 
 /* A Pokemon Center's PC, as pressing A at one: its global script (the
  * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
@@ -379,6 +381,11 @@ u32 PortCheats_MultiplyExp(u32 exp)
 BOOL PortCheats_PartyExpShare(void)
 {
     return NitroPort_Option(NITRO_OPT_CHEAT_EXP_SHARE) != 0;
+}
+
+BOOL PortCheats_TradeEvolution(void)
+{
+    return NitroPort_Option(NITRO_OPT_CHEAT_TRADE_EVOLUTION) != 0;
 }
 
 /* ---- What needs another game on a DS ---- */

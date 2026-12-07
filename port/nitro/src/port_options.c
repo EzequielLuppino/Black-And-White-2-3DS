@@ -51,6 +51,9 @@ static const struct {
     [NITRO_OPT_CHEAT_EXP_SHARE] = { "cheat_exp_share", 2, 0,
                                     "Cheat: the party's Pokemon that didn't battle get half the EXP, as with the later "
                                     "games' Exp. Share: 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_TRADE_EVOLUTION] = { "cheat_trade_evolution", 2, 0,
+                                          "Cheat: the Pokemon that evolve by trading evolve on a level-up instead "
+                                          "(holding the\n# item the trade needs, if any): 0 off, 1 on." },
     [NITRO_OPT_UNLOCK_EXTRAS] = { "unlock_extras", 2, 1,
                                   "What needs another game on a DS, there from the start: the Memory Link's memories "
                                   "(as\n# from a finished Black save, unless a real one is linked) and the Challenge "

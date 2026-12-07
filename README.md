@@ -46,7 +46,7 @@ Everything the program writes is in `sdmc:/3ds/Black-And-White-2-3DS/`:
   windows: switches for the quick X menu, quick start, no wild encounters, walking through walls while R is held,
   healing on entering a Pokémon Center, 5% shiny odds, no nickname question after a capture, EXP for captures, an
   EXP multiplier (off, ×2, ×4, ×8, ×16 or ×32), an Exp. Share for the whole party (half the EXP for those that
-  didn't battle) and the FPS counter; and, at once, a Pokémon Center's PC (the
+  didn't battle), trade evolutions on a level-up instead and the FPS counter; and, at once, a Pokémon Center's PC (the
   boxes and the rest, anywhere), healing the party, money, 99 Rare Candies and 99 Master Balls. The switches stay
   on from one start to the next. The C-Gear isn't there in battles or online, so none of it reaches them.
 - **Memory Link and Challenge Mode without the other games** (on unless `unlock_extras 0`): the memories that

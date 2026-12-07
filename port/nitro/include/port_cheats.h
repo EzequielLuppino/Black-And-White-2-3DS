@@ -37,6 +37,9 @@ BOOL PortCheats_CaptureExp(void);
 u32 PortCheats_MultiplyExp(u32 exp);
 /* The party's Pokemon that didn't battle get half the EXP. */
 BOOL PortCheats_PartyExpShare(void);
+/* The trade evolutions happen on a level-up: a plain trade's at any level,
+ * one with an item while holding it, Karrablast's and Shelmet's at any. */
+BOOL PortCheats_TradeEvolution(void);
 /* What needs another game on a DS (settings.txt's unlock_extras, on unless
  * 0): the Challenge Mode key counted as unlocked, and the Memory Link's
  * data filled in as from a finished Black save when none is linked. */

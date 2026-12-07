@@ -24,6 +24,7 @@ enum {
     NITRO_OPT_CHEAT_CAPTURE_EXP, /* 0 off, 1 on: a capture gives EXP as a defeat does */
     NITRO_OPT_CHEAT_EXP_MULTIPLIER, /* 0 off, 1 to 5: EXP times 2 to the power of it (x2 to x32) */
     NITRO_OPT_CHEAT_EXP_SHARE,   /* 0 off, 1 on: the party's Pokemon that didn't battle get half the EXP */
+    NITRO_OPT_CHEAT_TRADE_EVOLUTION, /* 0 off, 1 on: the trade evolutions happen on a level-up instead */
     NITRO_OPT_UNLOCK_EXTRAS,     /* 1 on, 0 off: the Memory Link's memories and the Challenge Mode key without the other games */
     NITRO_OPT_COUNT
 };
