@@ -17,6 +17,7 @@
 #include "field/field_actor.h"
 #include "field/field_menu.h"
 #include "field/field_msgbg.h"
+#include "field/field_script.h"
 #include "field/field_script_event.h"
 #include "field/subscreen.h"
 #include "gfl/heap.h"
@@ -58,6 +59,7 @@ enum {
     ROW_TRADE_EVOLUTION,
     ROW_FPS_COUNTER,
     ROW_PC,
+    ROW_SHOP,
     ROW_HEAL,
     ROW_MONEY,
     ROW_RARE_CANDY,
@@ -84,6 +86,7 @@ static const struct {
     [ROW_TRADE_EVOLUTION] = { "Trade evolutions by level-up", NITRO_OPT_CHEAT_TRADE_EVOLUTION },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
     [ROW_PC] = { "Use the PC", -1 },
+    [ROW_SHOP] = { "Shop", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
     [ROW_MONEY] = { "Money +100,000", -1 },
     [ROW_RARE_CANDY] = { "99 Rare Candies", -1 },
@@ -91,13 +94,21 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 18. */
+/* The list: from the upper screen's top left, 8 rows shown of the 19. */
 
 /* A Pokemon Center's PC, as pressing A at one: its global script (the
  * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
  * Hall of Fame, the PC's goodbye). The PC's animations look for a PC model
  * in front of the player and do without one. */
 #define SCRIPT_POKEMON_CENTER_PC 10090
+/* A Pokemon Center's clerk for medicine and Poke Balls, as pressing A at
+ * one: the shops' global script (10110, global_10110.s) with the clerks'
+ * 0x8000 255 (the stock the badges give) and 0x8001 1 (no "Hello!"). Its
+ * lines are balloons over the clerk, 0x8011; with no actor of that id the
+ * script goes on without them, to Buy, Sell and the shop itself. */
+#define SCRIPT_SHOP 10110
+#define SHOP_BADGE_STOCK 255
+#define SHOP_NO_ACTOR 0xfffe
 #define MENU_X 1
 #define MENU_Y 1
 #define MENU_ROWS_SHOWN 8
@@ -110,6 +121,8 @@ enum {
     STATE_MESSAGE_WAIT,
     STATE_CLOSE,
     STATE_PC,
+    STATE_SHOP,
+    STATE_SHOP_END,
 };
 
 typedef struct {
@@ -284,6 +297,9 @@ static GameEventReturnCode CheatMenu_Main(GameEvent *event, u32 *state, void *da
         } else if (result == ROW_PC) {
             GFL_SndSEPlay(SEQ_SE_DECIDE1);
             *state = STATE_PC;
+        } else if (result == ROW_SHOP) {
+            GFL_SndSEPlay(SEQ_SE_DECIDE1);
+            *state = STATE_SHOP;
         } else if (result < ROW_SWITCHES) {
             Toggle(work, result);
         } else {
@@ -320,6 +336,24 @@ static GameEventReturnCode CheatMenu_Main(GameEvent *event, u32 *state, void *da
         NitroPort_Log("[cheats] the PC");
         GameEvent_Replace(event, EventScriptCall_Create(work->gsys, SCRIPT_POKEMON_CENTER_PC, NULL, HEAPID_FIELDMAP));
         break;
+    case STATE_SHOP: {
+        /* (the menu closed, the shop's script run under this event, the
+         * people still paused as a clerk's map script keeps them) */
+        ScriptWork *script;
+
+        MsgBGPrinter_DeleteMenuFunc(work->menu);
+        GFL_StrBufFree(work->text);
+        NitroPort_OptionsSave();
+        NitroPort_Log("[cheats] the shop");
+        script = EventScriptCall_Start(event, SCRIPT_SHOP, NULL, 0, HEAPID_FIELDMAP);
+        ScriptWork_SetParams(script, SHOP_BADGE_STOCK, 1, 0, 0);
+        *ScriptWork_GetLocalWork(script, 0x8011) = SHOP_NO_ACTOR;
+        *state = STATE_SHOP_END;
+        break;
+    }
+    case STATE_SHOP_END:
+        EnableAllActorsMovement(Field_GetActorSystem(work->field));
+        return GAMEEVENT_DONE;
     }
     return GAMEEVENT_CONTINUE;
 }
