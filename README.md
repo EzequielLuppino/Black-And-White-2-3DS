@@ -49,6 +49,9 @@ Everything the program writes is in `sdmc:/3ds/Black-And-White-2-3DS/`:
   didn't battle) and the FPS counter; and, at once, a Pokémon Center's PC (the
   boxes and the rest, anywhere), healing the party, money, 99 Rare Candies and 99 Master Balls. The switches stay
   on from one start to the next. The C-Gear isn't there in battles or online, so none of it reaches them.
+- **Memory Link and Challenge Mode without the other games** (on unless `unlock_extras 0`): the memories that
+  need a Black or White save are there as from a finished Black save (unless you link a real one), and the
+  Challenge Mode key is unlocked in either version; turn it on in Unova Link's Key System.
 - **Fast-forward**: hold ZL. Up to four times as fast, as far as the console keeps up; the sound keeps its pace.
 - **Quick start** (in the cheat menu): straight into the saved game, past the logos, the title and its menu. Hold
   L while the game starts to get them back (for Mystery Gift, for instance).
