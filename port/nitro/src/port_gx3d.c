@@ -48,6 +48,7 @@ typedef struct GeoState {
     int64_t xfTrans[4];   /* its row 3, << 12: what (0, 0, 0, 1.0) adds */
     int clipDirty;
     int32_t wideNum, wideDen;   /* the view's width scale (NitroPort_Gx3dSetWideView) */
+    uint32_t stereoFlat;   /* (NitroPort_Gx3dStereoFlat) NITRO_GX3D_ATTR_STEREO_FLAT or 0 */
     int32_t tallNum, tallDen;   /* and its height's (NitroPort_Gx3dSetView) */
     int mode, pvLevel, pjLevel, texLevel, stackError;
     int quadBase;   /* (a quad strip: where its v0 is in vertices[], submit_vertex) */
@@ -912,7 +913,7 @@ static int sPolygonFront;
 /* The polygon context (PolyCtx) from the engine's state as it is now. */
 static inline void pc_take(void)
 {
-    sPc.attr=s.attr;sPc.texparam=s.texparam;sPc.plttbase=s.plttbase;
+    sPc.attr=s.attr|s.stereoFlat;sPc.texparam=s.texparam;sPc.plttbase=s.plttbase;
     sPc.front=sPolygonFront;
     sPc.viewport[0]=s.viewport[0];sPc.viewport[1]=s.viewport[1];
     sPc.viewport[2]=s.viewport[2];sPc.viewport[3]=s.viewport[3];
@@ -2794,6 +2795,7 @@ static void test_command(GeoState *g,unsigned op,const uint32_t *p)
  * (NitroPort_Gx3dClearStackError), in the command stream's order. */
 #define OP_CLEAR_STACK_ERROR 0xF0u
 #define OP_WIDE_VIEW 0xF2u   /* one parameter: the screen width (NitroPort_Gx3dSetWideView) */
+#define OP_STEREO_FLAT 0xF4u   /* one parameter: on (NitroPort_Gx3dStereoFlat) */
 /* The next SWAP_BUFFERS's time, DISP3DCNT and 3D registers (swap_noted) */
 #define OP_SCENE_REGS 0xF3u
 #define SCENE_REGS_WORDS (2u+NITRO_GX3D_REGS_SIZE/4u+4u+1u)
@@ -3113,6 +3115,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case 0x70:case 0x71:case 0x72:test_command(&s,op,p);break;
     case OP_CLEAR_STACK_ERROR:s.stackError=0;s.pjLevel=0;break;
     case OP_WIDE_VIEW:set_wide_view(&s,(int)(p[0]&0xFFFFu),(int)(p[0]>>16));break;
+    case OP_STEREO_FLAT:s.stereoFlat=p[0]?NITRO_GX3D_ATTR_STEREO_FLAT:0u;break;
     case OP_SCENE_REGS:
         sPendingStamp=p[0];
         sPendingDisp3d=p[1];
@@ -4106,6 +4109,13 @@ void NitroPort_Gx3dSetView(int screenWidth,int screenHeight)
     set_wide_view(sResults,screenWidth,screenHeight);
     if(sThreaded)enqueue(OP_WIDE_VIEW,&p,1,0);
     else if(sResults!=&s)set_wide_view(&s,screenWidth,screenHeight);
+}
+void NitroPort_Gx3dStereoFlat(int on)
+{
+    uint32_t p=on!=0;
+    initialize();
+    if(sThreaded)enqueue(OP_STEREO_FLAT,&p,1,0);
+    else s.stereoFlat=p?NITRO_GX3D_ATTR_STEREO_FLAT:0u;
 }
 void NitroPort_Gx3dRequestWideView(int screenWidth)
 {

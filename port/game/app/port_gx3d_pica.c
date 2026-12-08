@@ -1275,6 +1275,17 @@ static s8 sUnifMtx=-1,sUnifStereo=-1;   /* the vertex program's uniforms */
  * registers, each at its own place). */
 static C3D_Mtx sViewMtx;
 static float sViewStereo,sViewConvergence=1.0f;
+/* (NITRO_GX3D_ATTR_STEREO_FLAT, NitroPort_Gx3dStereoFlat) The batch drawn
+ * at the screen's depth, without the eyes' shift: the stereo uniform's
+ * strength 0 for it, the view's again after. sBatchFlat: as set now. */
+static int sBatchFlat;
+static void batch_stereo(uint32_t attr)
+{
+    int flat=(attr&NITRO_GX3D_ATTR_STEREO_FLAT)!=0;
+    if(flat==sBatchFlat)return;
+    sBatchFlat=flat;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER,sUnifStereo,flat?0.0f:sViewStereo,sViewConvergence,NITRO_GX3D_STEREO_LIMIT,0.0f);
+}
 /* Sun shadows (remaster.txt: shadows on; port_shadow.c). Each scene with a
  * ground: the opaque polygons drawn from the sun into a shadow map (the
  * PICA's shadow mode: each texel keeps the nearest distance), then the
@@ -5687,6 +5698,7 @@ prepared:
     {
     int bFrom=0;
     u32 *recBuf,recAt,lastAt=0;
+    int flatSeen=0;   /* (a batch drawn without the eyes' shift, batch_stereo) */
     if(eye==1 && replayWords){
         /* (all but the last batch copied; the last drawn through citro3d,
          * so its frame has a draw of its own: with none, the console's GPU
@@ -5771,6 +5783,11 @@ prepared:
         else if(sFx.on)fx_combiner(attr,textured);
         else set_combiner(attr,textured);
         canopy_scale(batch);
+        /* (not in the direct mode: its recording is replayed for each eye
+         * with that eye's strength, and a flat batch's restore would carry
+         * this eye's into the other's) */
+        if(!dmode)batch_stereo(attr);
+        flatSeen|=(attr&NITRO_GX3D_ATTR_STEREO_FLAT)!=0;
         if(!(sGpuExp==4 && b>0))batch_fog(attr);
         bt2=svcGetSystemTick();
         sBatchTex+=bt1-bt0;
@@ -5836,6 +5853,7 @@ prepared:
                       (attr&(1u<<11))?GPU_WRITE_ALL:GPU_WRITE_COLOR);
         draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
     }
+    batch_stereo(0);
     sRawDrawOk=0;
     if(dmode && rec){
         /* (recorded, and taken out of this frame: drawn by the presents) */
@@ -5848,7 +5866,7 @@ prepared:
         d3d_dummy_draw();
     }
     if(!dmode && eyes==2 && eye==0 && __atomic_load_n(&sReplayOn,__ATOMIC_RELAXED) && (gpuCmdBuf==recBuf || preOpened) &&
-       nbatches>=2 &&
+       nbatches>=2 && !flatSeen &&   /* (a flat batch's strength 0 then this eye's again, in the words) */
        lastAt>recAt && lastAt-recAt<=REPLAY_WORDS && !idPassOn){
         replayWords=lastAt-recAt;
         replayFrom=(int)nbatches-1;
@@ -5922,6 +5940,7 @@ prepared:
             }
             set_combiner(attr,textured);
             canopy_scale(batch);
+            batch_stereo(attr);   /* (the same places as drawn: depth equal) */
             C3D_AlphaTest(true,GPU_GREATER,batch->translucent?254:0);
             C3D_DepthTest(true,GPU_EQUAL,0);
             C3D_StencilTest(true,GPU_ALWAYS,(int)((attr>>24)&63u),0xFF,0xFF);
@@ -5932,6 +5951,7 @@ prepared:
             draw_arrays((int)batch->first,(int)batch->count);
         }
     }
+    batch_stereo(0);
     prof_mark(3,"ids");
     /* The outlines drawn by the GPU, into this image (see gpu_edges) */
     if(gpuEdging && idBatches && idBox[2]>idBox[0]){
@@ -6206,6 +6226,7 @@ void NitroPort_PicaSetView(const C3D_Mtx *m,float strength,float convergence)
     sViewMtx=*m;
     sViewStereo=strength;
     sViewConvergence=convergence;
+    sBatchFlat=0;
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER,sUnifMtx,m);
     C3D_FVUnifSet(GPU_VERTEX_SHADER,sUnifStereo,strength,convergence,NITRO_GX3D_STEREO_LIMIT,0.0f);
 }

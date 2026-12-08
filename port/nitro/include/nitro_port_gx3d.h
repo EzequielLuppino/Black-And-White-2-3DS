@@ -50,6 +50,10 @@ typedef struct NitroGx3dTriangle {
      * a time, a jiggle). */
     uint32_t soft;
 } NitroGx3dTriangle;
+/* (not the DS's: its POLYGON_ATTR leaves bits 30-31 unused) The polygon
+ * is drawn at the screen's depth with the slider up, not shifted for the
+ * eyes (NitroPort_Gx3dStereoFlat). */
+#define NITRO_GX3D_ATTR_STEREO_FLAT (1u << 31)
 #define NITRO_GX3D_SOFT_X 1u
 #define NITRO_GX3D_SOFT_Y 2u
 
@@ -551,6 +555,13 @@ void NitroPort_Gx3dSetRecorder(NitroGx3dRecorder recorder);
  * effect from the next command (with the geometry thread, at that point of
  * its stream); each scene says what it was made for (screen_width). */
 void NitroPort_Gx3dSetWideView(int screenWidth);
+/* (the game's thread) The polygons begun from now on drawn at the screen's
+ * depth with the 3D slider up (on), as the 2D is, or shifted for the eyes
+ * by their depth as usual (off). For 3D the game draws as part of its 2D:
+ * the field's speech balloon's tail (src/ov036/talkmsgwin.c), polygons at
+ * the camera's near plane, which stood far out of the screen, apart from
+ * the balloon. In the command stream's order. */
+void NitroPort_Gx3dStereoFlat(int on);
 /* (any thread) The width wanted from the next scene on: the game's thread
  * applies it as a SWAP_BUFFERS is handed on, so a scene is all one view.
  * NitroPort_Gx3dWideViewWanted: the last asked for. */

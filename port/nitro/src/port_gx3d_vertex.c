@@ -740,6 +740,7 @@ size_t NitroPort_Gx3dBuildPlan(const NitroGx3dScene *scene,size_t capacity,
          * draw over translucent pixels of their own polygon ID, and edge
          * marking outlines opaque ones by ID. */
         attr|=tri->polygon_attr&(63u<<24);
+        attr|=tri->polygon_attr&NITRO_GX3D_ATTR_STEREO_FLAT;   /* (drawn without the eyes' shift) */
         batch=nb?&batches[nb-1]:NULL;
         if(!batch || batch->texture_param!=param || batch->palette_base!=palette ||
            batch->polygon_attr!=attr || batch->translucent!=pass){

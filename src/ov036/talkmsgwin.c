@@ -123,6 +123,12 @@ static void TalkMsgWin_UpdateImmediate(TalkMsgWinSys *sys, TalkMsgWin *win);
 static void TalkMsgWin_Draw(TalkMsgWinSys *sys, TalkMsgWin *win);
 // Draws the tail, and the window's quad scaled by the frame of its opening while it isn't shown
 static void TalkMsgWin_DrawPolygons(TalkMsgWinSys *sys, TalkMsgWin *win, BOOL shown);
+#if defined(SDK_PORT_3DS)
+// The 3DS port: the balloon's polygons (its tail, and the balloon itself as it opens) are at the camera's near
+// plane, to sit over the field as the 2D balloon does: drawn at the screen's depth with the 3D slider up, as the
+// 2D is, not standing out of the screen apart from the balloon (NitroPort_Gx3dStereoFlat)
+extern void NitroPort_Gx3dStereoFlat(int on);
+#endif
 // The screen position of a point of the scene, and the point on the near plane there
 static void TalkMsgWin_ProjectTarget(const VecFx32 *world, int *x, int *y, VecFx32 *out);
 // The point of another window that a tail between them ends at, on the near plane
@@ -532,6 +538,9 @@ static void TalkMsgWin_DrawPolygons(TalkMsgWinSys *sys, TalkMsgWin *win, BOOL sh
     const TalkMsgWinPolygon *poly = &win->poly;
     fx32 scale;
 
+#if defined(SDK_PORT_3DS)
+    NitroPort_Gx3dStereoFlat(TRUE);
+#endif
     G3_PushMtx();
     G3_Translate(poly->origin.x, poly->origin.y, poly->origin.z);
     scale = poly->size * win->frame / TALKMSG_WIN_OPEN_FRAMES;
@@ -567,6 +576,9 @@ static void TalkMsgWin_DrawPolygons(TalkMsgWinSys *sys, TalkMsgWin *win, BOOL sh
         G3_End();
     }
     G3_PopMtx(1);
+#if defined(SDK_PORT_3DS)
+    NitroPort_Gx3dStereoFlat(FALSE);
+#endif
 }
 
 static void TalkMsgWin_ProjectTarget(const VecFx32 *world, int *x, int *y, VecFx32 *out) {
