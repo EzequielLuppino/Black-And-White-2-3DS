@@ -82,6 +82,10 @@ void NitroPort_PicaPresentSetTiled(int on);
 int NitroPort_PicaShot(const u16 **top, const u16 **bottom, int timeoutMs);
 /* Whether NitroPort_PicaPresent can compose (its textures are there). */
 int NitroPort_PicaPresentCanCompose(void);
+/* (the display's thread) A display capture of the wider view is armed: the
+ * next present keeps the screen as shown, for the capture's texture
+ * (port_gx3d_pica.c, NitroPort_Gx3dNoteCapture). */
+void NitroPort_PicaCaptureSnap(void);
 /* The classic path: a 256x192 image of the scene, read back and handed to
  * the 2D renderer (NitroPort_Gx3dSubmitRGBA8). */
 int NitroPort_PicaRender(const NitroGx3dScene *scene, unsigned *dropped);

@@ -13,6 +13,12 @@
 #include "system/game_system.h"
 #include "system/screentex.h"
 
+#if defined(SDK_PORT_3DS)
+// The 3DS port: the effect drawn from the captured screen fills the wider screen, as the field did
+// (NitroPort_SetFieldEffect: on once the capture is made, off when the effect ends)
+extern void NitroPort_SetFieldEffect(int on);
+#endif
+
 // The encounter effects that play an animated 3D model, textured with a capture of the screen. The name is
 // descriptive, since the overlay embeds no name
 
@@ -156,6 +162,9 @@ GameEventReturnCode EncEffModel_EventCallback(GameEvent *event, u32 *state, void
         work->actor = GFL_G3DActorCreate(work->model, &work->anim, 1);
         GFL_G3DActorBindAnm(work->actor, 0);
         GFL_G3DScreenTexCapture(SCREENTEX_BANK_D, SCREENTEX_BANK_D);
+#if defined(SDK_PORT_3DS)
+        NitroPort_SetFieldEffect(TRUE);
+#endif
         work->renderMode = Field_GetRenderMode(work->field);
         Field_SetRenderMode(work->field, 2);
         work->fadeStarted = FALSE;
@@ -188,6 +197,9 @@ GameEventReturnCode EncEffModel_EventCallback(GameEvent *event, u32 *state, void
         GFL_G3DResFree(work->screenTex);
         GFL_G3DResFree(work->modelRes);
         Field_SetRenderMode(work->field, work->renderMode);
+#if defined(SDK_PORT_3DS)
+        NitroPort_SetFieldEffect(FALSE);
+#endif
         return GAMEEVENT_DONE;
     }
     return GAMEEVENT_CONTINUE;

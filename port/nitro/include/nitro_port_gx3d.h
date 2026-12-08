@@ -577,6 +577,12 @@ int NitroPort_Gx3dWideViewWanted(void);
  * below (the field at the DS's pixel size on the 3DS's whole 400 x 240
  * screen). 192 (the DS's height) turns that off. */
 void NitroPort_Gx3dSetView(int screenWidth, int screenHeight);
+/* (the display's thread) A display capture of a whole screen (256 x 192,
+ * source A alone) made into dest, its VRAM: after NitroPort_PicaCaptureSnap,
+ * the GPU's renderer draws a direct-colour 256 x 256 texture read from dest
+ * from its own picture of the screen as it was shown, while dest's bytes
+ * stay the capture's. Weak in port_render2d.c: nothing. */
+void NitroPort_Gx3dNoteCapture(const void *dest);
 
 /* GXSTAT's bit 15 is write-one-to-clear on the DS, and resetting it
  * also clears the single-entry projection stack pointer. */

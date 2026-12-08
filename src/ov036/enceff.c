@@ -86,7 +86,15 @@ EncEff *EncEff_Create(HeapID heapId, Field *field) {
     return encEff;
 }
 
+#if defined(SDK_PORT_3DS)
+// The 3DS port: an encounter effect's stretch over the wider screen ends with the effect (NitroPort_SetFieldEffect)
+extern void NitroPort_SetFieldEffect(int on);
+#endif
+
 void EncEff_Free(EncEff *encEff) {
+#if defined(SDK_PORT_3DS)
+    NitroPort_SetFieldEffect(FALSE);
+#endif
     EncEff_FreeWorkArea(encEff);
     EncEff_UnloadAllSubOverlays(encEff);
     GFL_HeapFree(encEff);

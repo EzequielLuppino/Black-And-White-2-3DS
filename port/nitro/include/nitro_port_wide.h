@@ -264,6 +264,16 @@ void NitroPort_EngineABeside(int *x, int *top);
  * The game's thread. */
 void NitroPort_SetFieldEffect(int on);
 int NitroPort_FieldEffect(void);
+/* (BW2: src/ov148, src/ov149) The encounter effects draw a capture of the
+ * screen as a 3D texture. On the wider field the capture's 256 columns hold
+ * the whole wider view (the 3D's clip x scaled to fit it,
+ * NitroPort_Gx3dRequestWideView). While the effect is on and its capture
+ * was of the wider view (NitroPort_SetCaptureWide, the display's thread, as
+ * the capture is made), main_3ds.c shows the DS's picture stretched over
+ * the whole screen, the 3D's view the DS's: the effect fills the screen as
+ * the field did. NitroPort_FieldEffectStretched: whether it is now. */
+void NitroPort_SetCaptureWide(int wide);
+int NitroPort_FieldEffectStretched(void);
 
 /* (the game: patches/pokeplatinum/0047, the field's weather) A BG of
  * engine A whose map is a pattern that repeats (the field's weather: the

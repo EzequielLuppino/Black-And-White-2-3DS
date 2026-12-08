@@ -37,6 +37,11 @@ enum {
     CAPTURE_SEQ_END,
 };
 
+#if defined(SDK_PORT_3DS)
+// The 3DS port: the effect drawn from the captured screen fills the wider screen, as the field did
+// (NitroPort_SetFieldEffect: on once the capture is made, off when the effect ends, enceff.c)
+extern void NitroPort_SetFieldEffect(int on);
+#endif
 static GameEventReturnCode EncEffCaptureFlash_Callback(GameEvent *event, u32 *state, void *data);
 static void EncEffCapture_StartCapture(EncEffCaptureWork *work);
 static void EncEffCapture_CaptureTask(TCB *tcb, void *data);
@@ -136,6 +141,9 @@ static GameEventReturnCode EncEffCaptureFlash_Callback(GameEvent *event, u32 *st
             GX_DisableBankForLCDC();
             GX_SetBankForTex(work->texBanks);
             work->texKey = EncEffCapture_GetTexKey();
+#if defined(SDK_PORT_3DS)
+            NitroPort_SetFieldEffect(TRUE);
+#endif
             (*state)++;
         }
         break;
@@ -235,6 +243,9 @@ static GameEventReturnCode EncEffCapture_Callback(GameEvent *event, u32 *state, 
             GX_DisableBankForLCDC();
             GX_SetBankForTex(work->texBanks);
             work->texKey = EncEffCapture_GetTexKey();
+#if defined(SDK_PORT_3DS)
+            NitroPort_SetFieldEffect(TRUE);
+#endif
             (*state)++;
         }
         break;

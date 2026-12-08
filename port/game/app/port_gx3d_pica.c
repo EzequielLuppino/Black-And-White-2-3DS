@@ -1782,10 +1782,12 @@ static MaskEntry sMasks[MASK_ENTRIES];
 static uint32_t *sMaskOut;
 static size_t sMaskOutWords;
 static unsigned sMasksMade;
+static void capture_free(void);
 static void clean_up(void)
 {
     int i;
     for(i=0;i<TEX_CACHE_ENTRIES;i++)free_texture(&sTextures[i]);
+    capture_free();
     free(sTexLinear);sTexLinear=NULL;sTexLinearWords=0;
     free(sTexTiled);sTexTiled=NULL;sTexTiledWords=0;
     for(i=0;i<VERT_BUFS;i++){
@@ -3137,6 +3139,218 @@ static void wide_sides(const C3D_Mtx *ortho,C3D_Tex *tex,const NitroPortPresentC
     present_state();
 }
 
+/* ------------------------------------------------------ captured screens
+ * The encounter effects capture the field's screen (a display capture,
+ * 256 x 192) and draw it as a 3D texture that spins or breaks apart. The
+ * DS's capture is the DS's picture: on the 3DS the screen shown is wider
+ * and sharper, and the effect's first frame a step down from it, the
+ * picture's resolution dropping for a moment (2026-12-08). Here the
+ * capture is drawn from the screen as it was shown instead:
+ * - when a capture of the wider view is armed (main_3ds.c's WideDecide,
+ *   NitroPort_PicaCaptureSnap), the next present copies its upper screen's
+ *   target, still the last picture shown, before drawing over it
+ *   (capture_snap_copy), and draws it into a 512 x 512 texture laid out
+ *   as the DS's 256 x 256 texture is at twice the size (capture_snap_draw):
+ *   DS texel u the screen's column -10 + u * 420 / 256, where the
+ *   effect, drawn in the DS's view and stretched over the screen
+ *   (NitroPort_FieldEffectStretched), shows it; texel v its row v * 1.25;
+ * - the capture made, its VRAM is noted (NitroPort_Gx3dNoteCapture, the
+ *   display's thread), and a direct-colour 256 x 256 texture read from
+ *   there is the snapshot instead (capture_texture), as long as the
+ *   capture's bytes stay as they were. */
+#define CAP_SNAP_X0 (-10.0f)               /* (the screen's column of DS texel 0) */
+#define CAP_SNAP_SX (420.0f / 256.0f)      /* (its columns a DS texel) */
+static volatile int sCapSnapWanted;        /* (NitroPort_PicaCaptureSnap: the next present copies) */
+static volatile int sCapAwaitNote;         /* (a snapshot waits for its capture's VRAM) */
+static const void *volatile sCapNoteDest;  /* (that VRAM) */
+static volatile uint32_t sCapNoteSerial;
+static volatile uint32_t sCapSnapSerial;   /* (the notes before the snapshot asked for) */
+static uint32_t sCapSeen,sCapHash,sCapHashFrame,sCapUsedFrame;
+static int sCapSnapDraw,sCapReady,sCapHashKnown;
+static C3D_Tex sCapSnap,sCapTex;           /* (the screen's copy, 256 x 512; the capture's, 512 x 512) */
+static C3D_RenderTarget *sCapTarget;
+static int sCapHold;   /* (the snapshot shown as it is, capture_hold) */
+static NitroGx3dGpuVertex *sCapQuads;
+void NitroPort_PicaCaptureSnap(void)
+{
+    __atomic_store_n(&sCapSnapSerial,__atomic_load_n(&sCapNoteSerial,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE);
+    __atomic_store_n(&sCapAwaitNote,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&sCapSnapWanted,1,__ATOMIC_RELEASE);
+}
+void NitroPort_Gx3dNoteCapture(const void *dest)
+{
+    if(!__atomic_load_n(&sCapAwaitNote,__ATOMIC_ACQUIRE))return;
+    sCapAwaitNote=0;
+    sCapNoteDest=dest;
+    __atomic_add_fetch(&sCapNoteSerial,1u,__ATOMIC_RELEASE);
+}
+static void capture_free(void)
+{
+    if(sCapTarget){C3D_RenderTargetDelete(sCapTarget);sCapTarget=NULL;}
+    if(sCapTex.data)C3D_TexDelete(&sCapTex);
+    if(sCapSnap.data)C3D_TexDelete(&sCapSnap);
+    if(sCapQuads){linearFree(sCapQuads);sCapQuads=NULL;}
+    memset(&sCapTex,0,sizeof(sCapTex));
+    memset(&sCapSnap,0,sizeof(sCapSnap));
+    sCapReady=0;
+    sCapSnapDraw=0;
+    sCapHold=0;
+}
+/* (a vertex of the snapshot's quads: the capture's texel (u, v) from the
+ * screen's (x, y). The screen's target is 240 x 400 (Mtx_OrthoTilt's): its
+ * row r the screen's column r, its column 240 - y the screen's row y; a
+ * texture's t counts from its last row, the copy's 512: t (512 - x) / 512,
+ * s (240 - y) / 256. Found in Azahar, 2026-12-08: t (400 - x) / 512 showed
+ * the picture 112 pixels over, black past the copy's 400 rows) */
+static void capture_vertex(NitroGx3dGpuVertex *d,float u,float v,float x)
+{
+    float y=v*1.25f;
+    d->position[0]=u*2.0f;
+    d->position[1]=v*2.0f;
+    d->position[2]=0.5f;
+    d->position[3]=1.0f;
+    d->color[0]=d->color[1]=d->color[2]=d->color[3]=255;
+    d->uv[0]=(240.0f-y)/256.0f;
+    d->uv[1]=(512.0f-x)/512.0f;
+}
+/* (the present's thread, before its frame) The upper screen as shown last
+ * copied, when a capture of it is armed. */
+static void capture_snap_copy(void)
+{
+    static const float corner[6][2]={{0,0},{0,1},{1,1},{0,0},{1,1},{1,0}};
+    float uL,uR,edge[4];
+    int q,i;
+    if(!__atomic_exchange_n(&sCapSnapWanted,0,__ATOMIC_ACQ_REL))return;
+    sCapReady=0;
+    if(!sPresentTarget[0]){
+        NitroPort_Log("[capture] no upper screen target: the DS's capture");
+        return;
+    }
+    if(!sCapTex.data){
+        if(!C3D_TexInitVRAM(&sCapTex,512,512,GPU_RGB565) && !C3D_TexInit(&sCapTex,512,512,GPU_RGB565)){
+            memset(&sCapTex,0,sizeof(sCapTex));
+            NitroPort_Log("[capture] no memory for the screen's copy: the DS's capture");
+            return;
+        }
+        C3D_TexSetFilter(&sCapTex,GPU_LINEAR,GPU_LINEAR);
+        C3D_TexSetWrap(&sCapTex,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+        sCapTarget=C3D_RenderTargetCreateFromTex(&sCapTex,GPU_TEXFACE_2D,0,-1);
+        if(!C3D_TexInit(&sCapSnap,256,512,GPU_RGB565))memset(&sCapSnap,0,sizeof(sCapSnap));
+        else{
+            C3D_TexSetFilter(&sCapSnap,GPU_LINEAR,GPU_LINEAR);
+            C3D_TexSetWrap(&sCapSnap,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+        }
+        sCapQuads=linearAlloc(24*sizeof(NitroGx3dGpuVertex));
+        if(!sCapTarget || !sCapSnap.data || !sCapQuads){
+            capture_free();
+            NitroPort_Log("[capture] no memory for the screen's copy: the DS's capture");
+            return;
+        }
+    }
+    /* (its 50 strips of 8 rows, 240 pixels of RGB565 each (240 units of 16
+     * bytes), each into a strip of 256 pixels) */
+    C3D_SyncTextureCopy((u32*)sPresentTarget[0]->frameBuf.colorBuf,GX_BUFFER_DIM(240u,0),(u32*)sCapSnap.data,
+                        GX_BUFFER_DIM(240u,16u),240u*8u*2u*50u,8);
+    /* (three quads: the screen's columns 0-400, and its edge columns carried
+     * on past them, where the stretched effect's texels lie off the screen) */
+    uL=(0.5f-CAP_SNAP_X0)/CAP_SNAP_SX;
+    uR=(399.5f-CAP_SNAP_X0)/CAP_SNAP_SX;
+    edge[0]=0.0f;edge[1]=uL;edge[2]=uR;edge[3]=256.0f;
+    for(q=0;q<3;q++)for(i=0;i<6;i++){
+        float u=edge[q]+corner[i][0]*(edge[q+1]-edge[q]),v=corner[i][1]*192.0f;
+        float x=q==0?0.5f:q==2?399.5f:CAP_SNAP_X0+u*CAP_SNAP_SX;
+        capture_vertex(&sCapQuads[q*6+i],u,v,x);
+    }
+    pica_flush(sCapQuads,18*sizeof(NitroGx3dGpuVertex));
+    /* (the screen's own quad: the copy back onto it as it was) */
+    for(i=0;i<6;i++){
+        NitroGx3dGpuVertex *d=&sCapQuads[18+i];
+        float x=corner[i][0]*400.0f,y=corner[i][1]*240.0f;
+        d->position[0]=x;
+        d->position[1]=y;
+        d->position[2]=0.5f;
+        d->position[3]=1.0f;
+        d->color[0]=d->color[1]=d->color[2]=d->color[3]=255;
+        d->uv[0]=(240.0f-y)/256.0f;
+        d->uv[1]=(512.0f-x)/512.0f;
+    }
+    pica_flush(sCapQuads,24*sizeof(NitroGx3dGpuVertex));
+    sCapSnapDraw=1;
+    sCapHold=1;
+}
+/* Whether this present's upper screen is the snapshot as it is: at an
+ * effect's start, stretched (NitroPort_FieldEffectStretched), the presents
+ * before its own 3D: the capture's frames, the CPU's picture of the DS's
+ * 256 columns (the field narrower, stretched), and the scenes made in the
+ * wider view before the effect's view came (its model in their middle,
+ * the sides empty). Over at the first stretched present of a scene in the
+ * DS's view, or any present not stretched. */
+static int capture_hold(float topX,float topW,const NitroPortPresentCompose *compose,int wide)
+{
+    if(!sCapHold)return 0;
+    if(!(topX<=0.0f && topX+topW>=400.0f) || (compose && !wide)){
+        sCapHold=0;
+        return 0;
+    }
+    return 1;
+}
+/* (the present's thread, in its frame, before the screens are drawn) The
+ * copy drawn into the capture's texture. */
+static void capture_snap_draw(void)
+{
+    C3D_Mtx ortho;
+    if(!sCapSnapDraw)return;
+    sCapSnapDraw=0;
+    if(!frame_draw_on(sCapTarget))return;
+    C3D_RenderTargetClear(sCapTarget,C3D_CLEAR_COLOR,0,0);
+    Mtx_Ortho(&ortho,0.0f,512.0f,0.0f,512.0f,0.0f,1.0f,true);
+    present_state();
+    NitroPort_PicaSetView(&ortho,0.0f,1.0f);
+    NitroPort_PicaBindVertices(sCapQuads);
+    C3D_TexBind(0,&sCapSnap);
+    C3D_DrawArrays(GPU_TRIANGLES,0,18);
+    sCapReady=1;
+    sCapHashKnown=0;
+    /* (its capture's note: the one after the snapshot was asked for, made
+     * before this present or after it) */
+    sCapSeen=__atomic_load_n(&sCapSnapSerial,__ATOMIC_ACQUIRE);
+    sCapUsedFrame=sFrame;
+    NitroPort_Log("[capture] the screen as shown copied for an effect's capture");
+}
+/* The screen's copy for a texture that is the capture as it was made, or
+ * NULL. */
+static C3D_Tex *capture_texture(uint32_t param,uint32_t palette,unsigned width,unsigned height)
+{
+    uint32_t offset=(param&0xFFFFu)*8u,serial;
+    unsigned slot=offset>>17;
+    if(!sCapReady)return NULL;
+    if((int32_t)(sFrame-sCapUsedFrame)>600){
+        capture_free();   /* (the effect long over) */
+        return NULL;
+    }
+    serial=__atomic_load_n(&sCapNoteSerial,__ATOMIC_ACQUIRE);
+    if(serial==sCapSeen)return NULL;   /* (not made yet) */
+    if(NitroPort_Gx3dTexFormat(param)!=7u || width!=256u || height!=256u || slot>3u || !sBanks.texture[slot] ||
+       (const void *)(sBanks.texture[slot]+(offset&0x1FFFFu))!=sCapNoteDest)
+        return NULL;
+    if(sCapHashFrame!=sFrame || !sCapHashKnown){
+        /* (the bytes as the capture left them: checked once a scene) */
+        uint32_t hash=NitroPort_Gx3dTextureHash(&sBanks,param,palette);
+        sCapHashFrame=sFrame;
+        if(!sCapHashKnown){
+            sCapHash=hash;
+            sCapHashKnown=1;
+            NitroPort_Log("[capture] the effect's texture drawn from the screen's copy");
+        }else if(hash!=sCapHash){
+            sCapReady=0;
+            NitroPort_Log("[capture] the captured screen's VRAM written over: the screen's copy dropped");
+            return NULL;
+        }
+    }
+    sCapUsedFrame=sFrame;
+    return &sCapTex;
+}
+
 extern u32 NitroPort_PicaWideWhy[6];
 extern u32 NitroPort_PicaSceneOrder[4];
 extern u32 NitroPort_PicaOpaqueIgnored;
@@ -3161,10 +3375,11 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
     int deye[2]={0,0},direct=0;
     int k,pass;
     unsigned drawnMask=0;   /* (the screens' targets drawn on: k 0-2) */
-    int stereo3d=0,wide=0;
+    int stereo3d=0,wide=0,capHold=0;
     u64 pt0=svcGetSystemTick(),pt1,pt2=0,pt3,pt4;
     if(!present_init())return 0;
     flight_apply();
+    capture_snap_copy();
     {
         /* (the band of rows, a multiple of 8: the tiles' rows) */
         int lo=(int)topX,hi=(int)(topX+topW);
@@ -3312,6 +3527,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
             sFbBandLo=0;
             sFbBandHi=400;
         }
+        capHold=capture_hold(topX,topW,compose,wide);
     }
     src[0]=topLeft;src[1]=topRight!=NULL?topRight:topLeft;src[2]=bottom;
     /* the pictures flushed, then into their textures (tiled): before the
@@ -3397,6 +3613,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
             }
         }
     }
+    capture_snap_draw();
     prof_begin(NULL);
     prof_mark(7,"pres-uploads");
     /* the sharp (or composed) pictures first, then the screens (the
@@ -3469,12 +3686,21 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
             NitroPort_PicaBindVertices(sMenuPanelQuad);
             C3D_TexBind(0,&view);
             C3D_DrawArrays(GPU_TRIANGLES,0,6);
+        }else if(k<2 && capHold){
+            /* (an effect's start: the screen as it was, capture_hold) */
+            NitroPort_PicaBindVertices(sCapQuads+18);
+            C3D_TexBind(0,&sCapSnap);
+            C3D_DrawArrays(GPU_TRIANGLES,0,6);
         }else{
         NitroPort_PicaBindVertices(sPresentQuad[k]);
         C3D_TexBind(0,tex);
         C3D_DrawArrays(GPU_TRIANGLES,0,6);
         }
-        if(k<2 && !direct && (wide || sWideClear>0))
+        /* (not when the picture itself covers the whole width, an encounter
+         * effect stretched: the sides cleared over it for the presents after
+         * the wider view ended, black bars for a third of a second as the
+         * effect began, 2026-12-08) */
+        if(k<2 && !direct && (wide || sWideClear>0) && !(topX<=0.0f && topX+topW>=400.0f))
             wide_sides(&ortho,wide?tex2x[k==1 && stereo3d?1:0]:NULL,compose,wide);
         if(direct && k<2){
             /* the eye's 3D, at the screen's resolution, then the master
@@ -3790,6 +4016,10 @@ static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
     int i;
     sBoundCut=0;
     sBoundHoles=1;
+    {
+        C3D_Tex *captured=capture_texture(param,palette,width,height);
+        if(captured)return captured;
+    }
     for(i=0;i<TEX_CACHE_ENTRIES;i++){
         TexEntry *c=&sTextures[i];
         if(c->used && c->param==param && c->palette==palette){e=c;break;}

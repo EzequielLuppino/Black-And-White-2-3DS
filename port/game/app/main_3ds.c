@@ -34,6 +34,7 @@
 #include "debug_debug.h"
 #include "nitro_port_gx3d.h"
 #include "nitro_port_gx3d_texture.h"
+#include "nitro_port_wide.h"
 #include "port_compose.h"
 #include "port_pica.h"
 #include "port_osd.h"
@@ -148,8 +149,47 @@ void NitroPort_SetWide(int on)
 {
     sWideOn = on != 0;
 }
+void NitroPort_Log(const char *fmt, ...);
+static int sCaptureStretchFrame;   /* (this frame a capture of the wider view: shown stretched) */
 static void WideDecide(int ok)
 {
+    static int armedBefore, captureWide, effectBefore;
+    int armed = NitroPort_CaptureArmed(), effect = NitroPort_FieldEffect();
+
+    /* (a display capture's first frame: whether what it takes is the wider
+     * view, for an encounter effect drawn from it, NitroPort_SetCaptureWide) */
+    if (armed && !armedBefore) {
+        captureWide = sWideGood >= WIDE_SETTLE;
+        NitroPort_SetCaptureWide(captureWide);
+        if (captureWide) {
+            NitroPort_PicaCaptureSnap();   /* (the capture drawn from the screen as shown) */
+        }
+    }
+    armedBefore = armed;
+    /* (the capture's frames, composed by the CPU from the wider view's image
+     * (its 336 DS pixels in the DS's 256 columns): shown stretched, and the
+     * wider view kept, so the capture is of it) */
+    sCaptureStretchFrame = armed && captureWide && !effect;
+    if (sCaptureStretchFrame) {
+        ok = 1;
+    }
+    /* (an encounter effect drawing its capture: the 3D's view the DS's, the
+     * picture stretched, NitroPort_FieldEffectStretched) */
+    if (effect) {
+        ok = 0;
+    }
+    if (effect != effectBefore) {
+        NitroPort_Log("[wide] an encounter effect %s%s", effect ? "on" : "off",
+                      effect && NitroPort_FieldEffectStretched() ? ", stretched" : "");
+        /* (the effect over: the wider view back at once, not after
+         * WIDE_SETTLE frames of the DS's narrower picture as the battle
+         * starts) */
+        if (effectBefore && !effect) {
+            sWideGood = WIDE_SETTLE;
+            ok = 1;
+        }
+        effectBefore = effect;
+    }
     if (sWideOn && ok) {
         if (sWideGood < WIDE_SETTLE) {
             sWideGood++;
@@ -159,7 +199,9 @@ static void WideDecide(int ok)
     }
     /* (336: the screen's 320 and 8 more each side, past its edges, where the
      * eyes' shifts with the slider up would leave a strip undrawn) */
-    NitroPort_Gx3dRequestWideView(sWideGood >= WIDE_SETTLE ? 336 : 256);
+    /* (the effect read again: it may have just turned on, asking for the
+     * DS's view itself, NitroPort_SetFieldEffect) */
+    NitroPort_Gx3dRequestWideView(sWideGood >= WIDE_SETTLE && !NitroPort_FieldEffect() ? 336 : 256);
     if (sWideGood >= WIDE_SETTLE) {
         sWideFrames++;
     } else {
@@ -1843,6 +1885,9 @@ static u16 *sPresentPics[PRESENT_SLOTS][3];   /* upper left, upper right, lower:
 static u32 *sPresentRaw[PRESENT_SLOTS][2], *sPresentOver[PRESENT_SLOTS];
 static NitroPortPresentCompose sPresentCompose[PRESENT_SLOTS];
 static int sPresentComposed[PRESENT_SLOTS];
+/* (the upper screen stretched over the whole width: an encounter effect
+ * drawn from a capture of the wider view, NitroPort_FieldEffectStretched) */
+static int sPresentStretch[PRESENT_SLOTS];
 static int sGpuCompose = 1;
 /* (premultiplied: a 5-bit level at alpha 0-16, in 8 bits) */
 static uint8_t sPremul[17][32];
@@ -2539,6 +2584,7 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
         sPresentStereo[slot] = 0;
         sPresentComposeNext = NULL;
     }
+    sPresentStretch[slot] = sCaptureStretchFrame || (!sWideCanvasNow && NitroPort_FieldEffectStretched());
     LightLock_Lock(&sPresentLock);
     sPresentsQueued++;
     if (fifo) {
@@ -2741,6 +2787,7 @@ static void PresentRun(void)
 
         key[0] = sPresentKey[slot][0] ^ (sPresentStereo[slot] ? 0x5151u : 0u) ^ (sPresentComposed[slot] ? 0xA0A0u : 0u) ^
                  (u32)(PortOsd_Fps() + 1) * 0x9E3779B1u;   /* (the counter changed: the upper screen shown again) */
+        key[0] ^= (u32)sPresentStretch[slot] * 0x51ED27u;
         key[1] = sPresentKey[slot][1] ^ (LowerMenu_On() ? LowerMenu_Serial() * 0x9E3779B1u + 1u : 0u);
         show[1] = sPresentHasBottom[slot];
         show[0] = 1;
@@ -2768,7 +2815,11 @@ static void PresentRun(void)
             NITRO_WHERE(3, "gpu thread: presenting (NitroPort_PicaPresent)");
             NitroPort_PicaPresent(show[0] ? sPresentPics[slot][0] : NULL,
                                   show[0] && sPresentStereo[slot] ? sPresentPics[slot][1] : NULL,
-                                  show[1] ? sPresentPics[slot][2] : NULL, 40.0f, 0.0f, 320.0f, 240.0f,
+                                  show[1] ? sPresentPics[slot][2] : NULL,
+                                  /* (stretched: the DS's 256 columns, which hold the wider
+                                   * view's 336, at that view's 420 pixels) */
+                                  sPresentStretch[slot] ? -10.0f : 40.0f, 0.0f,
+                                  sPresentStretch[slot] ? 420.0f : 320.0f, 240.0f,
                                   show[0] && sPresentComposed[slot] ? &sPresentCompose[slot] : NULL);
         }
     }
@@ -2968,7 +3019,15 @@ static void DisplayFrame(u64 perfT0)
 #if PORT_DEBUG
         PROBE_BEGIN(3);
 #endif
-        sWideCanvasNow = sWideOn && sWideCanvasOn && sWideGood >= WIDE_SETTLE;
+        /* (not on an encounter effect's first frame either: the effect
+         * turns the wider view off only in WideDecide, later in the frame,
+         * and that frame's picture showed the DS's narrower one with the
+         * sides plain, 2026-12-08) */
+        sWideCanvasNow = sWideOn && sWideCanvasOn && sWideGood >= WIDE_SETTLE && !NitroPort_FieldEffect();
+        /* (an encounter effect drawn from a capture of the wider view: the
+         * DS's picture, its 3D with it, stretched over the whole screen,
+         * NitroPort_FieldEffectStretched) */
+        sSplit[0].stretch = !sWideCanvasNow && NitroPort_FieldEffectStretched();
         if (sWideCanvasNow) {
             sSplit[0].width = WIDE_CANVAS_W;
             sSplit[0].origin = WIDE_CANVAS_X;

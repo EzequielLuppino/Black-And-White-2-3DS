@@ -6,6 +6,7 @@
  * small tables under a spin lock.
  */
 #include <nitro_port_wide.h>
+#include <nitro_port_gx3d.h>
 #include <nitro_port_render2d.h>
 #include <nitro_port_lowermenu.h>
 #include <string.h>
@@ -612,14 +613,37 @@ int NitroPort_WideScreenExtra(void)
  */
 static volatile int sFieldEffect;
 
+/* (NitroPort_SetCaptureWide) whether the screen captured last was the
+ * wider view's */
+static volatile int sCaptureWide;
+
 void NitroPort_SetFieldEffect(int on)
 {
     __atomic_store_n(&sFieldEffect, on != 0, __ATOMIC_RELEASE);
+    if (on && __atomic_load_n(&sCaptureWide, __ATOMIC_ACQUIRE)) {
+        /* (the 3D's view the DS's from the next scene on, asked for on the
+         * game's thread as the effect starts: main_3ds.c's WideDecide asks
+         * for it a frame later. Not set at once: a scene half in either
+         * view showed the effect's model shifted, the side black. The
+         * scenes still in the wider view are covered by the screen as it
+         * was, port_gx3d_pica.c's capture_hold) */
+        NitroPort_Gx3dRequestWideView(256);
+    }
 }
 
 int NitroPort_FieldEffect(void)
 {
     return __atomic_load_n(&sFieldEffect, __ATOMIC_ACQUIRE);
+}
+
+void NitroPort_SetCaptureWide(int wide)
+{
+    __atomic_store_n(&sCaptureWide, wide != 0, __ATOMIC_RELEASE);
+}
+
+int NitroPort_FieldEffectStretched(void)
+{
+    return NitroPort_FieldEffect() && __atomic_load_n(&sCaptureWide, __ATOMIC_ACQUIRE);
 }
 
 void NitroPort_WideLayout(int engine, struct NitroRender2DSplit *split)

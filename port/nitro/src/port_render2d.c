@@ -7854,6 +7854,12 @@ static void CapBlendRowPacked(u16 *d, const u16 *a2, const u16 *im, const u8 *al
     }
 }
 
+/* (the GPU's renderer has its own: port_gx3d_pica.c) */
+__attribute__((weak)) void NitroPort_Gx3dNoteCapture(const void *dest)
+{
+    (void)dest;
+}
+
 void NitroPort_CaptureEngineAImage(const u16 *picture, const u16 *img3d, const u8 *alpha3d)
 {
     NitroPort_CaptureEngineAImageRows(picture, img3d, alpha3d, 0, NITRO_RENDER2D_MAX_H, 1);
@@ -8116,6 +8122,11 @@ void NitroPort_CaptureEngineAImageRows(const u16 *picture, const u16 *img3d, con
             if ((bank == 2 && vramcntC == 0x84) || (bank == 3 && vramcntD == 0x84)) {
                 memcpy(NitroPort_DbBgVram, dest, (size_t)width * (size_t)height * 2u);
             }
+        }
+        /* (a whole screen's capture: the GPU's renderer may draw it from its
+         * own picture of the screen, NitroPort_Gx3dNoteCapture) */
+        if (mode == 0 && width == 256 && height == 192) {
+            NitroPort_Gx3dNoteCapture(dest);
         }
         if (told < 12) {
             u32 lit = 0, aApx = 0, aBpx = 0, lite = 0;
