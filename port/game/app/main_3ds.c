@@ -2654,6 +2654,29 @@ static void FpsTick(int pictures)
  * screens the present leaves out as unchanged: 2026-12-04.) sScreenRepeats:
  * V-blanks with nothing handed (the queue empty, or sScreenGpuLate: the
  * GPU's thread hadn't taken the last). */
+/* Whether the game runs as on an Old 3DS: on one (APT_CheckNew3DS), or on a
+ * New 3DS with PORT_O3DS=1 (debug builds), to see how it would: the CPU at
+ * 268 MHz without the L2 cache (no osSetSpeedupEnable) and no threads on
+ * cores 2 and 3, which only the New 3DS has (Port_ThreadCreate). The GPU,
+ * VRAM and the 64 MB memory layout are the same on both. */
+int NitroPort_O3dsMode(void);
+static int O3dsMode(void)
+{
+    return NitroPort_O3dsMode();
+}
+int NitroPort_O3dsMode(void)
+{
+    static int sMode = -1;
+
+    if (sMode < 0) {
+        const char *v = getenv("PORT_O3DS");
+        bool isNew = false;
+
+        sMode = R_FAILED(APT_CheckNew3DS(&isNew)) || !isNew || (v != NULL && atoi(v) != 0);
+    }
+    return sMode;
+}
+
 #undef threadCreate
 Thread Port_ThreadCreate(ThreadFunc entry, void *arg, size_t stack, int prio, int core, bool detached)
 {
@@ -2663,6 +2686,16 @@ Thread Port_ThreadCreate(ThreadFunc entry, void *arg, size_t stack, int prio, in
         const char *v = getenv("PORT_NO_HIGH_CORES");
 
         sNoHigh = v != NULL && atoi(v) != 0;
+    }
+    /* As an Old 3DS, a thread asked for core 2 or 3 isn't made, as on a
+     * real one, whose kernel refuses those cores: every caller then does
+     * that work on its own thread (the display, the pacer, the geometry).
+     * Moved to core 0 instead, they ran slower, 10.7 fps in the field
+     * against 14.9 (2026-12-09): the display thread's picture copy took
+     * 12 to 25 ms a frame there, sharing core 0 with the game, against
+     * 5 ms done inline. */
+    if (core >= 2 && O3dsMode()) {
+        return NULL;
     }
     if (sNoHigh && core >= 2) {
         core = 0;
@@ -2682,7 +2715,12 @@ static int Core1Allowed(void)
 {
     const char *v = getenv("PORT_CORE1");
 
-    return v != NULL && atoi(v) != 0;
+    /* (as an Old 3DS on unless PORT_CORE1=0: its only other core, 80% of
+     * it the program's; 8 to 11 fps in the field with it, 2026-12-09) */
+    if (v == NULL) {
+        return O3dsMode();
+    }
+    return atoi(v) != 0;
 }
 
 static void PacerThreadMain(void *arg)
@@ -5013,9 +5051,10 @@ static void StartGeometryStageB(s32 priority)
     }
     LightEvent_Init(&sGxStageBWake, RESET_ONESHOT);
     /* (core 3 by default, below the display thread there: it takes what
-     * the display leaves; PORT_GX3D_STAGEB_CORE=N, debug builds) */
+     * the display leaves; as an Old 3DS core 1; PORT_GX3D_STAGEB_CORE=N,
+     * debug builds) */
     {
-        int core = 3;
+        int core = O3dsMode() ? 1 : 3;
         s32 prio = priority + 1;
 
 #if PORT_DEBUG
@@ -6089,12 +6128,15 @@ int main(int argc, char **argv)
     NitroPort_Log("[pokebw2] cleared");
     StopAt(1);
 
-    /* A New 3DS's faster clock (804 MHz and the L2 cache). */
-    if (R_SUCCEEDED(APT_CheckNew3DS(&isNew3ds)) && isNew3ds &&
+    /* A New 3DS's faster clock (804 MHz and the L2 cache); not as an Old
+     * 3DS (O3dsMode) */
+    if (R_SUCCEEDED(APT_CheckNew3DS(&isNew3ds)) && isNew3ds && !O3dsMode() &&
         (getenv("PORT_SPEEDUP") == NULL || atoi(getenv("PORT_SPEEDUP")) != 0)) {
         osSetSpeedupEnable(true);
     }
-    NitroPort_Log("[pokebw2] speed");
+    NitroPort_Log("[pokebw2] speed%s", O3dsMode() ? (isNew3ds ? ": as an Old 3DS (PORT_O3DS), 268 MHz, cores 0 and 1"
+                                                              : ": an Old 3DS, 268 MHz, cores 0 and 1")
+                                                  : ": a New 3DS, 804 MHz");
 
     /* PORT_CLOCKTEST: how fine each clock is, once, at start-up. Azahar's
      * svcGetSystemTick is coarse (it advances with the host's clock), so

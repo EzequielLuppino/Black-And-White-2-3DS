@@ -1778,6 +1778,16 @@ static void help_init(void)
         NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (PORT_GPU_HELP=0)");
         return;
     }
+    {
+        /* (not as an Old 3DS: its core 2 isn't there, and moved to core 0 at
+         * the lowest priority the helper ran so rarely that the builder
+         * waited 10 s a minute for its pieces, 8 fps, 2026-12-09) */
+        extern int NitroPort_O3dsMode(void);
+        if(NitroPort_O3dsMode()){
+            NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (an Old 3DS)");
+            return;
+        }
+    }
     svcGetThreadPriority(&prio,CUR_THREAD_HANDLE);
     /* (core 2, below the geometry thread, one step above this one's: what
      * it leaves) */
