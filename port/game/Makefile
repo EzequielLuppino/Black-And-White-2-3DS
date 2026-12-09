@@ -184,10 +184,13 @@ $(OUT)/app/port_gx3d_pica.o: $(PORT)/game/app/port_gx3d_pica.c $(PORT)/game/app/
 	@echo "  CC  port_gx3d_pica.c"
 	@$(CC) $(PORT_CFLAGS) $(PORT_OWN_CFLAGS) -I$(PORT)/nitro/include -I$(DEVKITPRO)/libctru/include -I$(PORT)/game/app -MMD -MP -c $< -o $@
 
+# (with libctru's and citro3d's enums, short: PORT_CFLAGS has -fno-short-enums,
+# and the last flag given wins; without it the file's structs were the
+# port's, not libctru's, 2026-12-09)
 $(OUT)/app/port_pica_abi.o: $(PORT)/game/app/port_pica_abi.c $(PORT)/game/app/port_pica.h
 	@mkdir -p $(dir $@)
 	@echo "  CC  port_pica_abi.c"
-	@$(CC) $(PORT_CFLAGS) $(PORT_OWN_CFLAGS) -I$(PORT)/nitro/include -I$(DEVKITPRO)/libctru/include -I$(PORT)/game/app -MMD -MP -c $< -o $@
+	@$(CC) $(PORT_CFLAGS) $(PORT_OWN_CFLAGS) -fshort-enums -I$(PORT)/nitro/include -I$(DEVKITPRO)/libctru/include -I$(PORT)/game/app -MMD -MP -c $< -o $@
 
 # The PICA200 vertex program, assembled into one blob and linked as data
 # (the generated symbol is gx3d_passthrough_shbin, consumed by

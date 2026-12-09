@@ -1096,15 +1096,13 @@ static C3D_RenderTarget *sTarget;
  * GPU's time a scene is then, for the native resolution's plan. The
  * outlines off (their depth and IDs can't be halved).) */
 static int sScale3d=1;
-/* The 3D at twice the size, for the GPU's compose (PORT_3D_SCALE=2): drawn
- * into these 512 x 512 textures (the DS's picture in their first 384 rows,
- * its top row first: the view's y 0.75 y + 0.25 w), one after another,
- * each with a depth/stencil of its own; each tagged with the read-back
- * image (a half of it, for the CPU's paths) made from it. The compose finds
- * a picture's by that image; one drawn over since (a newer scene) isn't,
- * and the compose takes the read-back one as before. */
-/* (2: the compose's own sharp textures and the screens' buffers need the
- * rest of the VRAM; with 4 there was no room for them) */
+/* The 3D's ring for the GPU's compose: drawn into these textures (at the
+ * 3DS's resolution 512 x 256, the DS's picture in their first RING_ROWS
+ * rows; at the DS's size 256 x 256, in the first 192: scene2x_init), one
+ * after another, each with a depth/stencil of its own; each tagged with the
+ * read-back image (for the CPU's paths) made from it. The compose finds a
+ * picture's by that image; one drawn over since (a newer scene) isn't, and
+ * the compose takes the newest scene's instead. */
 /* (four: with the slider up a scene takes two, and the present still
  * composing the one before mustn't find its eyes drawn over. With the
  * in-between scenes too a scene takes four, which the 3D drawn into the
@@ -1132,36 +1130,195 @@ void NitroPort_PicaSetScene2x(int on)
     __atomic_store_n(&sScene2xOn,on!=0,__ATOMIC_RELAXED);
 }
 
-static int sRingSize=512;   /* (the ring's textures: 256 x 256 at the DS's size, 512 at twice) */
+static int sRingSize=512;   /* (the ring's textures: 256 x 256 at the DS's size, 512 x 256 at twice) */
+/* (the 3D's rows at twice the width: RING_ROWS of the 512 x 256 texture's
+ * 256, from its top (the memory's start); the DS's 192 lines over them) */
+#define RING_ROWS 216
+static int sRingRows=192;
+/* (the part of a ring texture's rows the DS's 192 lines take, from its top:
+ * 192 of 256 at the DS's size, RING_ROWS of 256 at twice the width) */
+static float sRingRowsFrac=0.75f;
+/* (the part of a ring slot's render target the DS's clip space takes, from
+ * its top: at the DS's size 192 of the 256 rows; at twice the width the
+ * target is RING_ROWS rows, all of it) */
+static float sRingViewFrac=0.75f;
+/* The 3D's ring: each slot a texture and a depth/stencil buffer of its own,
+ * in VRAM (citro3d makes render targets only there). At the DS's size 256 x
+ * 256, 512 KB a slot. At the 3DS's resolution 512 columns and RING_ROWS
+ * rows, 864 KB a slot: four of them. Four, not three of 512 x 256 (1 MB
+ * each, what VRAM had room for): with the slider up a scene takes two (its
+ * eyes), and three held a scene and a half: four presents in ten found
+ * their scene drawn over, the eyes of two moments (the picture flickering
+ * left and right) and the DS's narrower picture now and then, 2026-12-09.
+ * The texture is 512 x 256 for the GPU, its memory only the rows drawn (the
+ * rows after them never sampled: the next allocation's).
+ *
+ * VRAM is two banks of 3 MB, libctru's allocator a pool each, a plain
+ * allocation going to the one with more free: left to it, the free space
+ * ended split between them and the lower screen's buffer fit in neither.
+ * Placed: the slots' depths and two of the sharp scaling's textures in the
+ * first bank; the slots' colours, the third, the effects' snapshot and the
+ * screens' buffers in the second (scene2x_init, sharp_prealloc). Each
+ * allocation checked against the space left first: libctru's allocator,
+ * asked past VRAM's end, gave the first slot's memory again and counted it
+ * free, the picture blue and striped (2026-12-08). The depth is set by
+ * port_pica_abi.c: citro3d's C3D_FrameBuf has enum fields, laid out
+ * otherwise in the port (-fno-short-enums), and its inline setter wrote the
+ * depth's format and write mask past libctru's (no 3D on a 3DS, the
+ * screen the clear's one colour; Azahar drew it). */
+#define RING_VRAM_RESERVE (2048u*1024u)
+static void *sScene2xMem[SCENE2X_MAX][2];   /* (at twice the width: the colour's and the depth's VRAM) */
+static void *sScene2xDepthPre[SCENE2X_MAX];   /* (the depths, made first: scene2x_init) */
+static void scene2x_free(int i)
+{
+    C3D_RenderTargetDelete(sScene2xT[i]);
+    sScene2xT[i]=NULL;
+    if(sScene2xMem[i][0]){
+        vramFree(sScene2xMem[i][0]);
+        vramFree(sScene2xMem[i][1]);
+        sScene2xMem[i][0]=sScene2xMem[i][1]=NULL;
+    }else{
+        C3D_TexDelete(&sScene2x[i]);
+    }
+}
+/* (at twice the width) Slot i's texture and target: the texture's
+ * parameters as citro3d makes them (made in linear memory, freed), its data
+ * RING_ROWS rows of VRAM in the second bank; the target those rows, the
+ * depth made for it (sScene2xDepthPre). */
+static int scene2x_make_wide(int i)
+{
+    u32 bytes=512u*RING_ROWS*4u;
+    void *color,*depth=sScene2xDepthPre[i];
+    if(!depth)return 0;
+    sScene2xDepthPre[i]=NULL;
+    color=vramAllocAt(bytes,VRAM_ALLOC_B);
+    if(!color){
+        vramFree(depth);
+        return 0;
+    }
+    if(!C3D_TexInit(&sScene2x[i],512,256,GPU_RGBA8)){
+        vramFree(depth);
+        vramFree(color);
+        return 0;
+    }
+    linearFree(sScene2x[i].data);
+    sScene2x[i].data=color;
+    sScene2xMem[i][0]=color;
+    sScene2xMem[i][1]=depth;
+    sScene2xT[i]=C3D_RenderTargetCreateFromTex(&sScene2x[i],GPU_TEXFACE_2D,0,(C3D_DEPTHTYPE)-1);
+    if(!sScene2xT[i] || !NitroPort_PicaTargetSetDepth(sScene2xT[i],depth,RING_ROWS)){
+        if(sScene2xT[i])C3D_RenderTargetDelete(sScene2xT[i]);
+        sScene2xT[i]=NULL;
+        vramFree(depth);
+        vramFree(color);
+        sScene2xMem[i][0]=sScene2xMem[i][1]=NULL;
+        return 0;
+    }
+    return 1;
+}
+static C3D_Tex sPresentSharp[3];
+static int capture_alloc(void);
+static int sSharpPre;   /* (sPresentSharp made by scene2x_init, VRAM placed) */
+/* (the largest block bank pos has free, to 128 bytes) */
+static u32 vram_bank_largest(vramAllocPos pos)
+{
+    u32 lo=0,hi=0x300000u;
+    while(hi-lo>128u){
+        u32 mid=(lo+hi)/2u&~127u;
+        void *p=vramAllocAt(mid,pos);
+        if(p){
+            vramFree(p);
+            lo=mid;
+        }else{
+            hi=mid;
+        }
+    }
+    return lo;
+}
+/* (at twice the width) The sharp scaling's three 512 x 512 textures, made
+ * with the ring, the first firstInA in the first bank (the second held
+ * meanwhile: a plain allocation goes to the bank with more free); made
+ * later (present_init) the screens' buffers had broken the room up. */
+static void sharp_prealloc(int firstInA)
+{
+    int k;
+    void *pin=NULL;
+    if(firstInA>0){
+        u32 b=vram_bank_largest(VRAM_ALLOC_B);
+        if(b)pin=vramAllocAt(b,VRAM_ALLOC_B);
+    }
+    for(k=0;k<3;k++){
+        if(k==firstInA && pin){
+            vramFree(pin);
+            pin=NULL;
+        }
+        if(!C3D_TexInitVRAM(&sPresentSharp[k],512,512,GPU_RGB565)){
+            if(pin)vramFree(pin);
+            while(--k>=0)C3D_TexDelete(&sPresentSharp[k]);
+            return;
+        }
+    }
+    if(pin)vramFree(pin);
+    sSharpPre=1;
+}
 static void scene2x_init(int size)
 {
     int i;
     sRingSize=size;
-    NitroPort_Log("[gx3d] VRAM free before the 3D at twice the size: %lu bytes",(unsigned long)vramSpaceFree());
+    sRingRows=size==512?RING_ROWS:192;
+    sRingRowsFrac=size==512?(float)RING_ROWS/256.0f:0.75f;
+    sRingViewFrac=size==512?1.0f:0.75f;
+    {
+        /* (libctru makes its VRAM pool at the first allocation: before it
+         * vramSpaceFree says 0) */
+        void *first=vramAlloc(16);
+        if(first)vramFree(first);
+    }
+    if(size==512){
+        /* (the depths first, in the first bank, as many slots as leave
+         * RING_VRAM_RESERVE; two of the sharp textures the rest of it) */
+        u32 slot=2u*512u*RING_ROWS*4u;
+        int n=0;
+        while(n<SCENE2X_MAX && vramSpaceFree()>=(u32)(n+1)*slot+RING_VRAM_RESERVE)n++;
+        for(i=0;i<n;i++)if(!(sScene2xDepthPre[i]=vramAllocAt(slot/2u,VRAM_ALLOC_A)))break;
+        sharp_prealloc(2);
+    }
     for(i=0;i<SCENE2X_MAX;i++){
-        if(!C3D_TexInitVRAM(&sScene2x[i],(u16)size,(u16)size,GPU_RGBA8))break;
-        /* (at the DS's size read as its uploaded copy was) */
-        if(size==512)C3D_TexSetFilter(&sScene2x[i],GPU_LINEAR,GPU_LINEAR);
-        else C3D_TexSetFilter(&sScene2x[i],GPU_NEAREST,GPU_NEAREST);
-        C3D_TexSetWrap(&sScene2x[i],GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
-        /* (each with a depth/stencil buffer citro3d makes, 512 x 512: one
-         * shared by the two, the console drew nothing (the emulator,
-         * patches); a framebuffer of 512 x 384 over the texture, nothing
-         * either) */
-        sScene2xT[i]=C3D_RenderTargetCreateFromTex(&sScene2x[i],GPU_TEXFACE_2D,0,GPU_RB_DEPTH24_STENCIL8);
-        if(!sScene2xT[i]){
-            C3D_TexDelete(&sScene2x[i]);
-            break;
+        if(size==512){
+            if(!scene2x_make_wide(i))break;
+        }else{
+            if(vramSpaceFree()<256u*256u*8u)break;
+            if(!C3D_TexInitVRAM(&sScene2x[i],256,256,GPU_RGBA8))break;
+            sScene2xT[i]=C3D_RenderTargetCreateFromTex(&sScene2x[i],GPU_TEXFACE_2D,0,GPU_RB_DEPTH24_STENCIL8);
+            if(!sScene2xT[i]){
+                C3D_TexDelete(&sScene2x[i]);
+                break;
+            }
         }
+        /* (at the DS's size read as its uploaded copy was) */
+        C3D_TexSetFilter(&sScene2x[i],size==512?GPU_LINEAR:GPU_NEAREST,size==512?GPU_LINEAR:GPU_NEAREST);
+        C3D_TexSetWrap(&sScene2x[i],GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
     }
     sScene2xCount=i;
     if(sScene2xCount<2){
-        NitroPort_Log("[gx3d] VRAM for only %d of the 3D's %d x %d textures: drawn as before",sScene2xCount,size,size);
+        NitroPort_Log("[gx3d] VRAM for only %d of the 3D's %d x %d textures: drawn as before",sScene2xCount,size,
+                      size==512?RING_ROWS:size);
+        while(i>0)scene2x_free(--i);
         sScene2xCount=0;
         return;
     }
+    for(i=0;i<SCENE2X_MAX;i++){
+        if(sScene2xDepthPre[i]){
+            vramFree(sScene2xDepthPre[i]);
+            sScene2xDepthPre[i]=NULL;
+        }
+    }
+    if(size==512){
+        if(!sSharpPre)sharp_prealloc(0);
+        (void)capture_alloc();   /* (the effects' snapshot: its 256 KB before the game's textures take the rest) */
+    }
     NitroPort_Log("[gx3d] the 3D drawn at %d x %d into %d textures for the compose (%lu bytes of VRAM left)",
-                  size,size*3/4,sScene2xCount,(unsigned long)vramSpaceFree());
+                  size,size==512?RING_ROWS:192,sScene2xCount,(unsigned long)vramSpaceFree());
 }
 
 /* (the compose) The 2x texture made with the read-back image src, or NULL. */
@@ -1219,6 +1376,26 @@ static C3D_Tex *scene2x_of(const u32 *src)
 /* (the compose) The newest wider view's 2x textures in the ring, drawn:
  * the left eye's, and with stereo the right eye's of the same scene (the
  * slot made after it, the same width). 0 if there's none. */
+static int scene2x_pair(int s0);
+/* (the 3D at the 3DS's resolution) The newest drawn scene's slots, of any
+ * width: *s0 its left eye's (the only with the slider down), *s1 its right
+ * eye's (the left's when its own is gone). 0 if none. */
+static int scene2x_newest_any(int stereo,int *s0,int *s1)
+{
+    int i,best=-1;
+    for(i=0;i<sScene2xCount;i++){
+        if(sScene2xEye[i]!=0 || !sScene2xImage[i] || !sScene2xDrawn[i])continue;
+        if(best<0 || (s32)(sScene2xSeq[i]-sScene2xSeq[best])>0)best=i;
+    }
+    if(best<0)return 0;
+    *s0=best;
+    *s1=best;
+    if(stereo){
+        int p=scene2x_pair(best);
+        if(p>=0 && sScene2xDrawn[p])*s1=p;
+    }
+    return 1;
+}
 static int scene2x_newest(int stereo,C3D_Tex **t0,C3D_Tex **t1)
 {
     int i,j,best=-1,bestR=-1;
@@ -1670,6 +1847,32 @@ void NitroPort_PicaSetReadBack(int on)
     __atomic_store_n(&sReadBackWanted,on!=0,__ATOMIC_RELAXED);
 }
 
+/* (this thread, outside a frame) Ring slot i's picture into image, the
+ * DS's 256 x 192 RGBA8: at the DS's size its first 192 rows as they are; at
+ * 512 x 256 its columns halved by the transfer and its 192 lines taken from
+ * its 256 rows (the nearest), for the CPU's paths, which read the DS's
+ * size. */
+static u32 *sRingHalf;   /* (a slot's columns halved: 256 x sRingRows) */
+static void ring_read_back(int i,u32 *image)
+{
+    int y;
+    if(sRingSize!=512){
+        C3D_SyncDisplayTransfer((u32*)sScene2xT[i]->frameBuf.colorBuf,GX_BUFFER_DIM(GX3D_W,GX3D_H),image,
+                                GX_BUFFER_DIM(GX3D_W,GX3D_H),GX3D_TRANSFER_FLAGS);
+        return;
+    }
+    if(!sRingHalf && !(sRingHalf=linearAlloc(256u*256u*4u)))return;
+    /* (the same dimensions out as in, as citro3d's C3D_FrameBufTransfer:
+     * the engine halves them itself; the slot's sRingRows rows) */
+    C3D_SyncDisplayTransfer((u32*)sScene2xT[i]->frameBuf.colorBuf,GX_BUFFER_DIM(512,sRingRows),sRingHalf,
+                            GX_BUFFER_DIM(512,sRingRows),GX3D_TRANSFER_FLAGS|GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_X));
+    pica_invalidate(sRingHalf,256u*256u*4u);
+    /* (the row nearest each line's middle) */
+    for(y=0;y<192;y++)memcpy(image+y*256,sRingHalf+((y*2*sRingRows+sRingRows-192)/384)*256,256u*4u);
+    /* (written by the CPU: out of its cache, which the read-back's
+     * invalidating after would otherwise drop) */
+    pica_flush(image,(u32)IMAGE_BYTES);
+}
 /* (this thread, outside a frame) The picture image was drawn as, read back
  * now from its ring texture: 0 if the ring has another scene there now. */
 int NitroPort_PicaReadBackImage(const u32 *image)
@@ -1678,8 +1881,7 @@ int NitroPort_PicaReadBackImage(const u32 *image)
     NitroPort_PicaReadBacksAsked++;
     for(i=0;i<sScene2xCount;i++){
         if(sScene2xImage[i]!=image)continue;
-        C3D_SyncDisplayTransfer((u32*)sScene2xT[i]->frameBuf.colorBuf,GX_BUFFER_DIM(GX3D_W,GX3D_H),(u32*)image,
-                                GX_BUFFER_DIM(GX3D_W,GX3D_H),GX3D_TRANSFER_FLAGS);
+        ring_read_back(i,(u32*)image);
         pica_invalidate((void*)image,(u32)IMAGE_BYTES);
         return 1;
     }
@@ -1855,11 +2057,21 @@ int NitroPort_PicaInit(void)
         /* (the 3D at twice the size: its 1 MB blocks of VRAM taken first,
          * before the screens' buffers break the free space up: made after
          * them, 3.8 MB free held only one) */
+        /* (at the 3DS's resolution by default, 2026-12-08: 512 x 256, the
+         * wider view's 336 DS pixels in 512 columns and the DS's 192 lines
+         * in 256 rows, more than the screen's 420 x 240 either way, in the
+         * VRAM the ring's 256 x 256 took and 512 KB more (scene2x_init);
+         * PORT_3D_SCALE=1, debug builds: the DS's size. No outlines at
+         * this size: they're off by default anyway) */
         const char *v=getenv("PORT_3D_SCALE");
-        sScale3d=v!=NULL && atoi(v)==2?2:1;
+        sScale3d=v!=NULL && atoi(v)==1?1:2;
         if(sScale3d==2){
-            NitroPort_Log("[gx3d] the 3D drawn at 512 x 384 (PORT_3D_SCALE=2): no outlines yet");
+            NitroPort_Log("[gx3d] the 3D drawn at 512 x 256 (PORT_3D_SCALE=1: the DS's size)");
             scene2x_init(512);
+            if(!sScene2xCount){
+                sScale3d=1;   /* (no room: the DS's size, as before) */
+                scene2x_init(256);
+            }
         }else{
             /* (at the DS's size too: the compose reads the 3D where it was
              * drawn, not uploaded again from its read-back copy, 2-4 ms of
@@ -1996,7 +2208,6 @@ u64 NitroPort_PresentParts[5];
  * bilinear: the 1.25 times spread evenly (a soft line between pixels)
  * instead of every fourth row and column drawn twice. PORT_PRESENT_SHARP=0
  * (debug builds) draws the picture straight, nearest. */
-static C3D_Tex sPresentSharp[3];
 static C3D_RenderTarget *sPresentSharpTarget[3];
 static NitroGx3dGpuVertex *sPresentSharpQuad;
 static int sPresentSharpOn;
@@ -2213,6 +2424,7 @@ static void d3d_present_eye(const D3dRec *r,int eye,const C3D_Mtx *ortho,float x
     NitroPort_PicaDirectFrames++;
 }
 
+static int capture_alloc(void);
 static int present_init(void)
 {
     int k;
@@ -2228,10 +2440,19 @@ static int present_init(void)
         /* (the upper screen's with a depth buffer, for the 3D drawn into
          * it: d3d_present_eye; without one if there's no room) */
         sPresentTarget[k]=NULL;
-        if(k<2)sPresentTarget[k]=C3D_RenderTargetCreate(240,400,GPU_RB_RGB565,GPU_RB_DEPTH24_STENCIL8);
+        /* (the upper screen's with a depth buffer for the 3D drawn into
+         * the screens, the direct mode, which the ring at the 3DS's
+         * resolution doesn't use (dmode: sRingSize 256): there, without,
+         * its 768 KB of VRAM for the sharp textures, whose render targets
+         * need VRAM too) */
+        if(k<2 && !(sScene2xCount && sRingSize==512))
+            sPresentTarget[k]=C3D_RenderTargetCreate(240,400,GPU_RB_RGB565,GPU_RB_DEPTH24_STENCIL8);
         if(sPresentTarget[k])sPresentDepth|=1<<k;
         else sPresentTarget[k]=C3D_RenderTargetCreate(240,k<2?400:320,GPU_RB_RGB565,-1);
-        if(!sPresentTarget[k])return 0;
+        if(!sPresentTarget[k]){
+            NitroPort_Log("[present] no VRAM for screen %d's target (%lu bytes free)",k,(unsigned long)vramSpaceFree());
+            return 0;
+        }
         if(!C3D_TexInit(&sPresentTex[k],256,256,GPU_RGB565))return 0;
         C3D_TexSetFilter(&sPresentTex[k],GPU_NEAREST,GPU_NEAREST);
         C3D_TexSetWrap(&sPresentTex[k],GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
@@ -2295,10 +2516,7 @@ static int present_init(void)
     if(sPresentSharpOn){
         sPresentSharpQuad=linearAlloc(6*sizeof(NitroGx3dGpuVertex));
         for(k=0;k<3 && sPresentSharpQuad;k++){
-            /* (the right eye's left out with the 3D at twice the size: no
-             * VRAM for it; with the slider up both eyes get the left's) */
-            if(k==1 && sScene2xCount && sRingSize==512)continue;
-            if(!C3D_TexInitVRAM(&sPresentSharp[k],512,512,GPU_RGB565) &&
+            if(!sSharpPre && !C3D_TexInitVRAM(&sPresentSharp[k],512,512,GPU_RGB565) &&
                !C3D_TexInit(&sPresentSharp[k],512,512,GPU_RGB565))break;
             C3D_TexSetFilter(&sPresentSharp[k],GPU_LINEAR,GPU_LINEAR);
             C3D_TexSetWrap(&sPresentSharp[k],GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
@@ -2364,6 +2582,8 @@ static int present_init(void)
         NitroPort_Log("[present] %s",sComposeReady?"the upper screen can be composed by the GPU"
                                                   :"no memory for the GPU's compose");
     }
+    NitroPort_Log("[capture] the screen's copy for the effects' captures: %s",
+                  capture_alloc()?"made":"no VRAM (the DS's capture)");
     return 1;
 }
 
@@ -2408,7 +2628,8 @@ static int compose_strip(NitroGx3dGpuVertex *v,int y0,int y1,int x0,int x1,int t
         v[i].position[3]=1.0f;
         v[i].color[0]=v[i].color[1]=v[i].color[2]=v[i].color[3]=255;
         v[i].uv[0]=(float)(x-tx)/(float)W;
-        v[i].uv[1]=flip?1.0f-(float)y/256.0f:(float)y/256.0f;
+        /* (a ring texture's (flip): its rows' sRingRowsFrac the DS's 192) */
+        v[i].uv[1]=flip?1.0f-(float)y/192.0f*sRingRowsFrac:(float)y/256.0f;
     }
     return 6;
 }
@@ -3020,7 +3241,7 @@ static int sWideSidesW;   /* (the view's width the sides' texture coordinates ar
 static int sWideClear;   /* (upper-screen presents still to clear the sides of) */
 u32 NitroPort_PicaWidePresents,NitroPort_PicaWideCleared;
 u32 NitroPort_PicaWideWhy[6];
-u32 NitroPort_PicaWideHeld;
+u32 NitroPort_PicaWideHeld,NitroPort_PicaRingNewest;
 u32 NitroPort_PicaSceneKept[2];
 u32 NitroPort_PicaOpaqueIgnored;
 u32 NitroPort_PicaSceneOrder[4];
@@ -3081,7 +3302,7 @@ static void wide_sides(const C3D_Mtx *ortho,C3D_Tex *tex,const NitroPortPresentC
             v->position[3]=1.0f;
             v->color[0]=v->color[1]=v->color[2]=v->color[3]=255;
             v->uv[0]=((q?(W+256.0f)*0.5f:(W-320.0f)*0.5f)+corner[i][0]*32.0f)/W;
-            v->uv[1]=1.0f-corner[i][1]*0.75f;
+            v->uv[1]=1.0f-corner[i][1]*sRingRowsFrac;
         }
         pica_flush(sWideSides,12*sizeof(NitroGx3dGpuVertex));
     }
@@ -3149,7 +3370,7 @@ static void wide_sides(const C3D_Mtx *ortho,C3D_Tex *tex,const NitroPortPresentC
  * - when a capture of the wider view is armed (main_3ds.c's WideDecide,
  *   NitroPort_PicaCaptureSnap), the next present copies its upper screen's
  *   target, still the last picture shown, before drawing over it
- *   (capture_snap_copy), and draws it into a 512 x 512 texture laid out
+ *   (capture_snap_copy), and draws it into a 512 x 256 texture laid out
  *   as the DS's 256 x 256 texture is at twice the size (capture_snap_draw):
  *   DS texel u the screen's column -10 + u * 420 / 256, where the
  *   effect, drawn in the DS's view and stretched over the screen
@@ -3167,7 +3388,7 @@ static volatile uint32_t sCapNoteSerial;
 static volatile uint32_t sCapSnapSerial;   /* (the notes before the snapshot asked for) */
 static uint32_t sCapSeen,sCapHash,sCapHashFrame,sCapUsedFrame;
 static int sCapSnapDraw,sCapReady,sCapHashKnown;
-static C3D_Tex sCapSnap,sCapTex;           /* (the screen's copy, 256 x 512; the capture's, 512 x 512) */
+static C3D_Tex sCapSnap,sCapTex;           /* (the screen's copy, 256 x 512; the capture's, 512 x 256) */
 static C3D_RenderTarget *sCapTarget;
 static int sCapHold;   /* (the snapshot shown as it is, capture_hold) */
 static NitroGx3dGpuVertex *sCapQuads;
@@ -3206,12 +3427,40 @@ static void capture_vertex(NitroGx3dGpuVertex *d,float u,float v,float x)
 {
     float y=v*1.25f;
     d->position[0]=u*2.0f;
-    d->position[1]=v*2.0f;
+    d->position[1]=v;   /* (the DS's rows as they are: 512 x 256) */
     d->position[2]=0.5f;
     d->position[3]=1.0f;
     d->color[0]=d->color[1]=d->color[2]=d->color[3]=255;
     d->uv[0]=(240.0f-y)/256.0f;
     d->uv[1]=(512.0f-x)/512.0f;
+}
+/* The screen's copy's memory, made once, with the screens' (present_init):
+ * its texture is a render target, which citro3d makes only in VRAM, and
+ * made as an effect began the VRAM left was in pieces too small for it.
+ * 1 if made. */
+static int capture_alloc(void)
+{
+    if(sCapTex.data)return 1;
+    /* (twice the DS's columns, its rows as they are: 256 KB, not 512 x 512's
+     * 512, which with the 3D's four slots found no room, 2026-12-09) */
+    if(vramSpaceFree()<512u*256u*2u || !C3D_TexInitVRAM(&sCapTex,512,256,GPU_RGB565)){
+        memset(&sCapTex,0,sizeof(sCapTex));
+        return 0;
+    }
+    C3D_TexSetFilter(&sCapTex,GPU_LINEAR,GPU_LINEAR);
+    C3D_TexSetWrap(&sCapTex,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+    sCapTarget=C3D_RenderTargetCreateFromTex(&sCapTex,GPU_TEXFACE_2D,0,-1);
+    if(!C3D_TexInit(&sCapSnap,256,512,GPU_RGB565))memset(&sCapSnap,0,sizeof(sCapSnap));
+    else{
+        C3D_TexSetFilter(&sCapSnap,GPU_LINEAR,GPU_LINEAR);
+        C3D_TexSetWrap(&sCapSnap,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
+    }
+    sCapQuads=linearAlloc(24*sizeof(NitroGx3dGpuVertex));
+    if(!sCapTarget || !sCapSnap.data || !sCapQuads){
+        capture_free();
+        return 0;
+    }
+    return 1;
 }
 /* (the present's thread, before its frame) The upper screen as shown last
  * copied, when a capture of it is armed. */
@@ -3226,26 +3475,9 @@ static void capture_snap_copy(void)
         NitroPort_Log("[capture] no upper screen target: the DS's capture");
         return;
     }
-    if(!sCapTex.data){
-        if(!C3D_TexInitVRAM(&sCapTex,512,512,GPU_RGB565) && !C3D_TexInit(&sCapTex,512,512,GPU_RGB565)){
-            memset(&sCapTex,0,sizeof(sCapTex));
-            NitroPort_Log("[capture] no memory for the screen's copy: the DS's capture");
-            return;
-        }
-        C3D_TexSetFilter(&sCapTex,GPU_LINEAR,GPU_LINEAR);
-        C3D_TexSetWrap(&sCapTex,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
-        sCapTarget=C3D_RenderTargetCreateFromTex(&sCapTex,GPU_TEXFACE_2D,0,-1);
-        if(!C3D_TexInit(&sCapSnap,256,512,GPU_RGB565))memset(&sCapSnap,0,sizeof(sCapSnap));
-        else{
-            C3D_TexSetFilter(&sCapSnap,GPU_LINEAR,GPU_LINEAR);
-            C3D_TexSetWrap(&sCapSnap,GPU_CLAMP_TO_EDGE,GPU_CLAMP_TO_EDGE);
-        }
-        sCapQuads=linearAlloc(24*sizeof(NitroGx3dGpuVertex));
-        if(!sCapTarget || !sCapSnap.data || !sCapQuads){
-            capture_free();
-            NitroPort_Log("[capture] no memory for the screen's copy: the DS's capture");
-            return;
-        }
+    if(!sCapTex.data && !capture_alloc()){
+        NitroPort_Log("[capture] no memory for the screen's copy: the DS's capture");
+        return;
     }
     /* (its 50 strips of 8 rows, 240 pixels of RGB565 each (240 units of 16
      * bytes), each into a strip of 256 pixels) */
@@ -3303,7 +3535,7 @@ static void capture_snap_draw(void)
     sCapSnapDraw=0;
     if(!frame_draw_on(sCapTarget))return;
     C3D_RenderTargetClear(sCapTarget,C3D_CLEAR_COLOR,0,0);
-    Mtx_Ortho(&ortho,0.0f,512.0f,0.0f,512.0f,0.0f,1.0f,true);
+    Mtx_Ortho(&ortho,0.0f,512.0f,0.0f,256.0f,0.0f,1.0f,true);
     present_state();
     NitroPort_PicaSetView(&ortho,0.0f,1.0f);
     NitroPort_PicaBindVertices(sCapQuads);
@@ -3324,10 +3556,6 @@ static C3D_Tex *capture_texture(uint32_t param,uint32_t palette,unsigned width,u
     uint32_t offset=(param&0xFFFFu)*8u,serial;
     unsigned slot=offset>>17;
     if(!sCapReady)return NULL;
-    if((int32_t)(sFrame-sCapUsedFrame)>600){
-        capture_free();   /* (the effect long over) */
-        return NULL;
-    }
     serial=__atomic_load_n(&sCapNoteSerial,__ATOMIC_ACQUIRE);
     if(serial==sCapSeen)return NULL;   /* (not made yet) */
     if(NitroPort_Gx3dTexFormat(param)!=7u || width!=256u || height!=256u || slot>3u || !sBanks.texture[slot] ||
@@ -3451,6 +3679,25 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
                 if(stereo3d)tex2x[1]=n1;
                 wide=w;
                 NitroPort_PicaWideHeld++;
+            }
+        }
+        /* (the 3D at the 3DS's resolution: a present whose scene's slot was
+         * drawn over since (with three slots, before four fit) took the DS-size
+         * read-back, the screen the DS's resolution and narrower for that
+         * frame, a few times a second on the console, 2026-12-08. The
+         * newest scene's instead, a frame or so ahead; rare with four.) */
+        if(sScene2xCount && sRingSize==512 && !direct && topLeft && (compose->raw3d[0] || compose->ring3d) &&
+           (!tex2x[0] || (stereo3d && !tex2x[1]))){
+            int n0,n1;
+            if(scene2x_newest_any(stereo3d,&n0,&n1)){
+                slot2x[0]=n0;
+                tex2x[0]=&sScene2x[n0];
+                if(stereo3d){
+                    slot2x[1]=n1;
+                    tex2x[1]=&sScene2x[n1];
+                }
+                wide=sScene2xWide[n0];
+                NitroPort_PicaRingNewest++;
             }
         }
     }
@@ -4102,7 +4349,9 @@ static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
          * until it fits; with little memory the cache's 8 MB aren't
          * there, issue #188) */
         if(sTexVram && scale==1u && sTexMode<3 && !sTexStaging)sTexStaging=linearAlloc(TEX_STAGING_BYTES);
-        if(sTexVram && scale==1u && sTexMode<3 && tex_vram_room(bytes) &&
+        /* (not before the screens' buffers are made: with the 3D's ring at
+         * twice the width the VRAM left is theirs, 2026-12-09) */
+        if(sTexVram && scale==1u && sTexMode<3 && sPresentReady>0 && tex_vram_room(bytes) &&
            vramSpaceFree()>=bytes+TEX_VRAM_RESERVE &&
            C3D_TexInitVRAM(&e->tex,(u16)width,(u16)height,packed?GPU_RGBA5551:GPU_RGBA8)){
             e->vram=1;
@@ -5742,7 +5991,7 @@ prepared:
      * is read back: a transfer reading a target inside a frame hung the
      * console's GPU. "eyemerge 0", a debug command: a frame an eye) */
     const int merge=eyes==2 && !dmode && __atomic_load_n(&sEyeMerge,__ATOMIC_RELAXED) && !edging && !gpuEdging &&
-                    !sAbDepthRead && !sProfOn && sRingSize==256 && sScene2xCount &&
+                    !sAbDepthRead && !sProfOn && sScene2xCount &&
                     __atomic_load_n(&sScene2xOn,__ATOMIC_RELAXED) &&
                     !__atomic_load_n(&sQueuedReadback,__ATOMIC_RELAXED) &&
                     !__atomic_load_n(&sReadBackWanted,__ATOMIC_RELAXED);
@@ -5875,8 +6124,8 @@ prepared:
         C3D_Mtx identity;
         Mtx_Identity(&identity);
         if(r2x>=0){
-            identity.r[1].y=0.75f;
-            identity.r[1].w=0.25f;
+            identity.r[1].y=sRingViewFrac;
+            identity.r[1].w=1.0f-sRingViewFrac;
         }
         NitroPort_PicaSetView(&identity,eyes==2?(eye?sEyeStrength:-sEyeStrength):0.0f,
                               eyes==2?sEyeConvergence:1.0f);
@@ -6282,18 +6531,17 @@ prepared:
     eyeT=t1;
     if(queued)C3Di_RenderQueueWaitDone();
     NITRO_WHERE(3,"gpu: C3D_SyncDisplayTransfer (color)");
-    unread=merge || (!queued && !edging && !sAbDepthRead && r2x>=0 && sRingSize==256 && !sProfOn &&
+    /* (at the 3DS's resolution too: read back each eye there, ~6.5 ms of
+     * this thread an eye, the battles with the slider up ~45 presents a
+     * second, 2026-12-09; asked for when needed, NitroPort_PicaReadBackImage) */
+    unread=merge || (!queued && !edging && !sAbDepthRead && r2x>=0 && !sProfOn &&
                      !__atomic_load_n(&sReadBackWanted,__ATOMIC_RELAXED));
     if(unread)NitroPort_PicaReadBacksSkipped++;
     allUnread&=unread;
     if(!queued && !unread){
     u64 rb0=svcGetSystemTick();
     if(r2x>=0 && sRingSize==512){
-        /* (its first 384 rows halved: the same dimensions out as in, as
-         * citro3d's own C3D_FrameBufTransfer: given the half, the engine
-         * didn't halve, and wrote four times the buffer's size) */
-        C3D_SyncDisplayTransfer((u32*)drawTarget->frameBuf.colorBuf,GX_BUFFER_DIM(512,384),sImages[image],
-                                GX_BUFFER_DIM(512,384),GX3D_TRANSFER_FLAGS|GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY));
+        ring_read_back(r2x,sImages[image]);
     }else if(r2x>=0){
         /* (its first 192 rows) */
         C3D_SyncDisplayTransfer((u32*)drawTarget->frameBuf.colorBuf,GX_BUFFER_DIM(GX3D_W,GX3D_H),sImages[image],

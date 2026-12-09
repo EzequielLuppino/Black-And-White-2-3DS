@@ -167,6 +167,9 @@ int NitroPort_PicaFrameBufWithDepth(void *out, unsigned outSize, const void *tar
  * height). */
 int NitroPort_PicaFrameBufMake(void *out, unsigned outSize, void *color, void *depth, unsigned width,
                                unsigned height, int rgb565);
+/* (port_pica_abi.c) A render target's own D24S8 depth buffer and its rows, set
+ * in libctru's layout of C3D_FrameBuf. */
+int NitroPort_PicaTargetSetDepth(void *target, void *depth, unsigned height);
 /* Where the display thread's drawing is (for the log when it hangs): the
  * stage set last (any thread sets one), and the last draw's first vertex,
  * count and the draws so far. */

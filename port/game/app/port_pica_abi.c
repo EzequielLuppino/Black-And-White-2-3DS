@@ -23,6 +23,7 @@ void *NitroPort_PicaDvle(void *dvlb, unsigned index);
 unsigned NitroPort_PicaDvleSize(void);
 unsigned NitroPort_PicaFrameBufSize(void);
 int NitroPort_PicaFrameBufWithDepth(void *out, unsigned outSize, const void *target, void *depth);
+int NitroPort_PicaTargetSetDepth(void *target, void *depth, unsigned height);
 int NitroPort_PicaFrameBufMake(void *out, unsigned outSize, void *color, void *depth, unsigned width,
                                unsigned height, int rgb565);
 
@@ -67,5 +68,20 @@ int NitroPort_PicaFrameBufMake(void *out, unsigned outSize, void *color, void *d
     C3D_FrameBufAttrib(fb, (u16)width, (u16)height, false);
     C3D_FrameBufColor(fb, color, rgb565 ? GPU_RB_RGB565 : GPU_RB_RGBA8);
     C3D_FrameBufDepth(fb, depth, GPU_RB_DEPTH24_STENCIL8);
+    return 1;
+}
+
+/* A render target's own depth/stencil buffer (D24S8), and its rows (fewer
+ * than its texture's: the 3D's ring at twice the width), in libctru's
+ * layout. citro3d's inline C3D_FrameBufDepth compiled in the port wrote
+ * the format and the write mask where the port's layout has them, past
+ * libctru's: the depth taken as another format, never written, and on a
+ * 3DS no 3D at all (Azahar drew it), 2026-12-09. */
+int NitroPort_PicaTargetSetDepth(void *target, void *depth, unsigned height)
+{
+    C3D_RenderTarget *t = target;
+    if (!t || !depth) return 0;
+    t->frameBuf.height = (u16)height;
+    C3D_FrameBufDepth(&t->frameBuf, depth, GPU_RB_DEPTH24_STENCIL8);
     return 1;
 }

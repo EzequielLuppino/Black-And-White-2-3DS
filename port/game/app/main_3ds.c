@@ -1046,9 +1046,12 @@ static void Probe_Log(unsigned frames)
                               (unsigned long)NitroPort_PicaSceneOrder[0], (unsigned long)NitroPort_PicaSceneOrder[1],
                               (unsigned long)NitroPort_PicaSceneOrder[2], (unsigned long)NitroPort_PicaSceneOrder[3]);
 
+                extern u32 NitroPort_PicaRingNewest;
+
                 NitroPort_Log("[wide] presents given the newest scene instead of narrow: %lu; ring slots kept for "
-                              "a waiting present %lu",
-                              (unsigned long)NitroPort_PicaWideHeld, (unsigned long)NitroPort_PicaRingSkipped);
+                              "a waiting present %lu; scene's slot drawn over, the newest instead: %lu",
+                              (unsigned long)NitroPort_PicaWideHeld, (unsigned long)NitroPort_PicaRingSkipped,
+                              (unsigned long)NitroPort_PicaRingNewest);
             }
 
             NitroPort_Log("[wide] frames asked wide %lu, not %lu; presents with the sides drawn %lu, cleared %lu",
