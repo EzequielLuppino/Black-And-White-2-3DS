@@ -6266,6 +6266,12 @@ int main(int argc, char **argv)
         NitroPort_Render2DStageOn = 1;
     }
 #endif
+    /* (core 1's share asked for before the geometry's threads, not when
+     * the sound starts: before it, their threads on core 1 weren't made,
+     * and as an Old 3DS the second stage never ran, 2026-12-09) */
+    if (Core1Allowed()) {
+        APT_SetAppCpuTimeLimit(80);
+    }
     StartGeometryThread(priority);
     StartGeometryStageB(priority);
     StopAt(5);
