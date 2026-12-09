@@ -58,6 +58,10 @@ static const struct {
                                   "What needs another game on a DS, there from the start: the Memory Link's memories "
                                   "(as\n# from a finished Black save, unless a real one is linked) and the Challenge "
                                   "Mode key (Unova Link,\n# Key System, to turn it on): 1 on, 0 off." },
+    [NITRO_OPT_SCREEN_800PX] = { "screen_800px", 2, 1,
+                                 "The upper screen at its full 800 x 240 while the 3D slider is down, sharper (the 3D\n"
+                                 "# effect back as the slider goes up; never on the original 2DS, which hasn't the mode):\n"
+                                 "# 1 on, 0 off (400 x 240). Also in the C-Gear's cheat menu." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

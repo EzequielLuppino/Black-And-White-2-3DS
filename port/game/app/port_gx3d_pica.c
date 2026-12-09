@@ -31,6 +31,7 @@
 #include "port_osd.h"
 #include "port_lowermenu.h"
 #include <nitro_port_gx3d_texture.h>
+#include <nitro_port_options.h>
 #include <malloc.h>
 #include <math.h>
 #include <stdio.h>
@@ -560,6 +561,51 @@ static int sFbCleared;
  * copies into the LCD framebuffers were ~1.3 ms of the GPU's an eye
  * (2026-11-28). 0, 400 when the picture isn't that. */
 static int sFbBandLo,sFbBandHi=400;
+/* The upper screen at 800 x 240 (libctru's "wide" mode) while the slider
+ * is down: the present drawn in two halves into the eyes' two targets,
+ * copied into one framebuffer of 800 rows (fb_alloc), presented without the
+ * mode bits (swap_present). The 3D's 512 columns then show at 800, not
+ * squeezed into 400; no slower in the field, walking or not (2026-12-09).
+ * Not with the 3D effect (the modes exclude each other): the slider up, the
+ * 3D mode at once; down, the 800 px mode after WIDE800_SETTLE presents of
+ * it down (a slider resting at its bottom edge flickered between them
+ * otherwise). Not on the original 2DS, whose screen hasn't the mode.
+ * settings.txt's screen_800px (the C-Gear's cheat menu too) turns it off;
+ * so do PORT_WIDE800=0, debug builds, and "wide800 0", a debug command. */
+#define WIDE800_SETTLE 15
+static int sWide800=-1;      /* (the mode wanted and possible: -1 not decided yet) */
+static int sWide800Can=-1;   /* (the screen has it: not the original 2DS) */
+static int sFlatPresents;
+static int wide800_init(void);
+void NitroPort_PicaSetWide800(int on)
+{
+    if(sWide800Can<0)(void)wide800_init();
+    sWide800=on!=0 && sWide800Can;
+}
+static int wide800_init(void)
+{
+    const char *v=getenv("PORT_WIDE800");
+    u8 model=0xFF;
+    if(R_SUCCEEDED(cfguInit())){
+        if(R_FAILED(CFGU_GetSystemModel(&model)))model=0xFF;
+        cfguExit();
+    }
+    sWide800Can=model!=CFG_MODEL_2DS;
+    if(!sWide800Can){
+        NitroPort_Log("[present] the upper screen at 400 x 240: the original 2DS hasn't the 800 px mode");
+        return 0;
+    }
+    if(!NitroPort_Option(NITRO_OPT_SCREEN_800PX)){
+        NitroPort_Log("[present] the upper screen at 400 x 240 (settings.txt's screen_800px 0)");
+        return 0;
+    }
+    if(v!=NULL && atoi(v)==0){
+        NitroPort_Log("[present] the upper screen at 400 x 240 (PORT_WIDE800=0)");
+        return 0;
+    }
+    NitroPort_Log("[present] the upper screen at 800 x 240 with the slider down (model %u)",(unsigned)model);
+    return 1;
+}
 static volatile int sFbBandOn=1;
 void NitroPort_PicaSetFbBand(int on)
 {
@@ -570,8 +616,13 @@ static int fb_alloc(void)
 {
     int i;
     for(i=0;i<FB_SETS;i++){
-        if(!sFbTop[i][0])sFbTop[i][0]=linearAlloc(240u*400u*2u);
-        if(!sFbTop[i][1])sFbTop[i][1]=linearAlloc(240u*400u*2u);
+        /* (the eyes' two in one block: in the 800 px mode one picture of
+         * 800 rows, the left eye's target into its first 400, the right
+         * eye's into the rest, sWide800) */
+        if(!sFbTop[i][0]){
+            sFbTop[i][0]=linearAlloc(240u*800u*2u);
+            if(sFbTop[i][0])sFbTop[i][1]=sFbTop[i][0]+240u*400u*2u;
+        }
         if(!sFbBottom[i])sFbBottom[i]=linearAlloc(240u*320u*2u);
         if(!sFbTop[i][0] || !sFbTop[i][1] || !sFbBottom[i])return 0;
     }
@@ -622,14 +673,17 @@ static void osd_top(u8 *fb)
     pica_invalidate(fb,40u*240u*2u);
     if(PortOsd_DrawTop((uint16_t*)fb,&x0,&x1))pica_flush(fb+(u32)x0*240u*2u,(u32)(x1-x0)*240u*2u);
 }
+/* (stereo: 0 the left eye's picture alone, 1 both eyes', 2 one picture of
+ * 800 x 240, sWide800: libctru's gfxPresentFramebuffer's mode bits, 32 the
+ * 3D mode, none the 800 px mode) */
 static void swap_present(int screen,s32 seq,int stereo)
 {
     int set=(int)(seq%FB_SETS);
     if(screen==0){
-        u8 *l=sFbTop[set][0],*r=stereo?sFbTop[set][1]:l;
+        u8 *l=sFbTop[set][0],*r=stereo==1?sFbTop[set][1]:l;
         osd_top(l);
         if(r!=l)osd_top(r);
-        gspPresentBuffer(GFX_TOP,sFbFlip[0]^=1u,l,r,240u*2u,GSP_RGB565_OES|32u|0x100u);
+        gspPresentBuffer(GFX_TOP,sFbFlip[0]^=1u,l,r,240u*2u,GSP_RGB565_OES|(stereo==2?0u:32u)|0x100u);
     }else{
         gspPresentBuffer(GFX_BOTTOM,sFbFlip[1]^=1u,sFbBottom[set],sFbBottom[set],240u*2u,GSP_RGB565_OES|0x100u);
     }
@@ -3603,7 +3657,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
     int deye[2]={0,0},direct=0;
     int k,pass;
     unsigned drawnMask=0;   /* (the screens' targets drawn on: k 0-2) */
-    int stereo3d=0,wide=0,capHold=0;
+    int stereo3d=0,wide=0,capHold=0,w8=0;
     u64 pt0=svcGetSystemTick(),pt1,pt2=0,pt3,pt4;
     if(!present_init())return 0;
     flight_apply();
@@ -3760,6 +3814,10 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
         compose=&cc;
         NitroPort_PicaOpaqueIgnored++;
     }
+    if(sWide800<0)sWide800=wide800_init();
+    if(topLeft)sFlatPresents=sEyeStrength!=0.0f?0:sFlatPresents<WIDE800_SETTLE?sFlatPresents+1:sFlatPresents;
+    w8=sWide800 && sFlight && topLeft && sFlatPresents>=WIDE800_SETTLE && !stereo3d && topRight==NULL &&
+       sPresentTarget[1];
     if(topLeft){
         /* (the sides: drawn, or cleared once the wider view is over, so the
          * whole width goes to the framebuffers) */
@@ -3907,7 +3965,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
         if(k<2 && !topLeft)continue;
         /* (the right eye only with the slider up: in mono it was the left's
          * picture drawn and copied again, a screen nobody sees) */
-        if(k==1 && topRight==NULL && !stereo3d)continue;
+        if(k==1 && topRight==NULL && !stereo3d && !w8)continue;
         if((compose && k<2) || sPresentSharpOn)tex=&sPresentSharp[pic];
         if(sPresentClears[k]<2){
             C3D_RenderTargetClear(sPresentTarget[k],C3D_CLEAR_ALL,0,0);   /* (black in any format) */
@@ -3919,7 +3977,9 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
         if(!frame_draw_on(sPresentTarget[k]))continue;
         drawnMask|=1u<<k;
         if(sPresExp==1 && k<2)continue;
-        Mtx_OrthoTilt(&ortho,0.0f,k<2?400.0f:320.0f,240.0f,0.0f,0.0f,1.0f,true);
+        /* (in the 800 px mode each target half the screen's 400 columns) */
+        if(w8 && k<2)Mtx_OrthoTilt(&ortho,200.0f*(float)k,200.0f*(float)k+200.0f,240.0f,0.0f,0.0f,1.0f,true);
+        else Mtx_OrthoTilt(&ortho,0.0f,k<2?400.0f:320.0f,240.0f,0.0f,0.0f,1.0f,true);
         present_state();
         NitroPort_PicaSetView(&ortho,0.0f,1.0f);
         if(k==2 && LowerMenu_On() && lowermenu_ready()){
@@ -3988,7 +4048,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
         u32 head=sSwapHead;
         flight_split();
         r.top=r.bottom=-1;
-        r.stereo=(drawnMask&2u)!=0;
+        r.stereo=w8?2:(drawnMask&2u)!=0;
         if(drawnMask&1u){
             r.top=++sFbSeq[0];
             fb_wait(0,r.top);
@@ -4005,7 +4065,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
             if(drawnMask&(1u<<k)){
                 int set=(int)((k<2?r.top:r.bottom)%FB_SETS);
                 u8 *fb=k==2?sFbBottom[set]:sFbTop[set][k];
-                if(k<2 && sFbBandHi-sFbBandLo<400){
+                if(k<2 && sFbBandHi-sFbBandLo<400 && !sWide800){
                     u32 skip=(u32)sFbBandLo*240u*2u,rows=(u32)(sFbBandHi-sFbBandLo);
                     GX_DisplayTransfer((u32*)((u8*)sPresentTarget[k]->frameBuf.colorBuf+skip),GX_BUFFER_DIM(240,rows),
                                        (u32*)(fb+skip),GX_BUFFER_DIM(240,rows),PRESENT_TO_SCREEN);

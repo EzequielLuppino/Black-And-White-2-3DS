@@ -26,6 +26,7 @@ enum {
     NITRO_OPT_CHEAT_EXP_SHARE,   /* 0 off, 1 on: the party's Pokemon that didn't battle get half the EXP */
     NITRO_OPT_CHEAT_TRADE_EVOLUTION, /* 0 off, 1 on: the trade evolutions happen on a level-up instead */
     NITRO_OPT_UNLOCK_EXTRAS,     /* 1 on, 0 off: the Memory Link's memories and the Challenge Mode key without the other games */
+    NITRO_OPT_SCREEN_800PX,      /* 1 on, 0 off: the upper screen at 800 x 240 while the 3D slider is down */
     NITRO_OPT_COUNT
 };
 

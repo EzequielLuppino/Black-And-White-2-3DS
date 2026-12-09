@@ -58,6 +58,7 @@ enum {
     ROW_EXP_SHARE,
     ROW_TRADE_EVOLUTION,
     ROW_FPS_COUNTER,
+    ROW_SCREEN_800PX,
     ROW_PC,
     ROW_SHOP,
     ROW_HEAL,
@@ -85,6 +86,7 @@ static const struct {
     [ROW_EXP_SHARE] = { "Exp. Share for the party", NITRO_OPT_CHEAT_EXP_SHARE },
     [ROW_TRADE_EVOLUTION] = { "Trade evolutions by level-up", NITRO_OPT_CHEAT_TRADE_EVOLUTION },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
+    [ROW_SCREEN_800PX] = { "800px screen (3D off)", NITRO_OPT_SCREEN_800PX },
     [ROW_PC] = { "Use the PC", -1 },
     [ROW_SHOP] = { "Shop", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
@@ -94,7 +96,7 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 19. */
+/* The list: from the upper screen's top left, 8 rows shown of the 20. */
 
 /* A Pokemon Center's PC, as pressing A at one: its global script (the
  * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
@@ -233,6 +235,11 @@ static void Toggle(CheatMenuWork *work, int row)
     NitroPort_Log("[cheats] %s %d", sRows[row].name, NitroPort_Option(option));
     if (option == NITRO_OPT_FPS_COUNTER) {
         PortOsd_SetFps(NitroPort_Option(option) ? 0 : -1);
+    }
+    if (option == NITRO_OPT_SCREEN_800PX) {
+        extern void NitroPort_PicaSetWide800(int on);
+
+        NitroPort_PicaSetWide800(NitroPort_Option(option));
     }
     RowText(work->options[row].text, row);
     MsgBGPrinter_RewriteMenuFunc(work->menu);

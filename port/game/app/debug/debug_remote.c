@@ -308,6 +308,11 @@ static void run_now(const char *line)
 
         NitroPort_PicaSetPresentPollOn(atoi(line + 9));
         NitroPort_Log("[debug] ab %s", line);
+    } else if (strncmp(line, "wide800 ", 8) == 0) {
+        extern void NitroPort_PicaSetWide800(int on);
+
+        NitroPort_PicaSetWide800(atoi(line + 8));
+        NitroPort_Log("[debug] ab %s", line);
     } else if (strncmp(line, "eyemerge ", 9) == 0) {
         extern void NitroPort_PicaSetEyeMerge(int on);
 
