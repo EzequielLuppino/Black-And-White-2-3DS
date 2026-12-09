@@ -39,6 +39,9 @@
 #include <string.h>
 #include <time.h>
 
+/* (main_3ds.c: running as an Old 3DS, a real one or PORT_O3DS=1) */
+extern int NitroPort_O3dsMode(void);
+
 extern unsigned char NitroPort_IoReg[];
 void NitroPort_Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -601,6 +604,11 @@ static int wide800_init(void)
     }
     if(v!=NULL && atoi(v)==0){
         NitroPort_Log("[present] the upper screen at 400 x 240 (PORT_WIDE800=0)");
+        return 0;
+    }
+    /* (as an Old 3DS, at 400 unless PORT_WIDE800=1: its CPU is the limit) */
+    if(v==NULL && NitroPort_O3dsMode()){
+        NitroPort_Log("[present] the upper screen at 400 x 240 (an Old 3DS)");
         return 0;
     }
     NitroPort_Log("[present] the upper screen at 800 x 240 with the slider down (model %u)",(unsigned)model);
@@ -1778,15 +1786,12 @@ static void help_init(void)
         NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (PORT_GPU_HELP=0)");
         return;
     }
-    {
-        /* (not as an Old 3DS: its core 2 isn't there, and moved to core 0 at
-         * the lowest priority the helper ran so rarely that the builder
-         * waited 10 s a minute for its pieces, 8 fps, 2026-12-09) */
-        extern int NitroPort_O3dsMode(void);
-        if(NitroPort_O3dsMode()){
-            NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (an Old 3DS)");
-            return;
-        }
+    /* (not as an Old 3DS: its core 2 isn't there, and moved to core 0 at
+     * the lowest priority the helper ran so rarely that the builder waited
+     * 10 s a minute for its pieces, 8 fps, 2026-12-09) */
+    if(NitroPort_O3dsMode()){
+        NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (an Old 3DS)");
+        return;
     }
     svcGetThreadPriority(&prio,CUR_THREAD_HANDLE);
     /* (core 2, below the geometry thread, one step above this one's: what
@@ -2128,6 +2133,9 @@ int NitroPort_PicaInit(void)
          * PORT_3D_SCALE=1, debug builds: the DS's size. No outlines at
          * this size: they're off by default anyway) */
         const char *v=getenv("PORT_3D_SCALE");
+        /* (as an Old 3DS too: at the DS's size the upper screen's compose
+         * falls back to the CPU, 14.5 ms a frame there, and a battle ran
+         * at 14.0 fps against 17.2, 2026-12-09) */
         sScale3d=v!=NULL && atoi(v)==1?1:2;
         if(sScale3d==2){
             NitroPort_Log("[gx3d] the 3D drawn at 512 x 256 (PORT_3D_SCALE=1: the DS's size)");
@@ -2575,6 +2583,10 @@ static int present_init(void)
     }
     {
         const char *v=getenv("PORT_PRESENT_SHARP");
+        /* (as an Old 3DS too: the GPU's compose of the upper screen draws
+         * into these textures, and without them it falls back to the CPU,
+         * 14.5 ms a frame there, 14.3 fps in a battle against 17.2,
+         * 2026-12-09) */
         sPresentSharpOn=v==NULL || atoi(v)!=0;
     }
     if(sPresentSharpOn){
