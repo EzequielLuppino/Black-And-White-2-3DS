@@ -649,10 +649,95 @@ static u16 sFollowerObj;
  * the player, not on the player's tile. */
 static int sFollowerHeld;
 
+/* Debug: env.txt's PORT_FOLLOWER_CYCLE (species numbers, comma-separated,
+ * or "all") shows each in turn as the follower, PORT_FOLLOWER_SECONDS
+ * apiece (default 5). Species without a walking model are skipped. Only
+ * debug builds load env.txt, so a release build never cycles. */
+/* (the C library's: the game's include path has its own stdlib.h) */
+extern char *getenv(const char *name);
+extern int atoi(const char *s);
+extern void *malloc(unsigned int size);
+static u16 *sCycleObj, *sCycleSpecies;
+static int sCycleCount = -1, sCycleLast = -1;
+static u32 sCycleFrames;
+
+static void CycleAdd(TPokeData *tpoke, u16 species)
+{
+    u16 sex;
+
+    for (sex = 0; sex < 3; sex++) {
+        if (GetFieldPokemonActorLUTIndex_(tpoke, species, sex, 0) != TPOKE_INDEX_NONE) {
+            sCycleSpecies[sCycleCount] = species;
+            sCycleObj[sCycleCount++] = GetPokemonFieldOBJCODE(tpoke, species, sex, 0);
+            return;
+        }
+    }
+    NitroPort_Log("[follower] cycle: species %u has no walking model, skipped", species);
+}
+
+static u16 FollowerCycleObjCode(Field *field)
+{
+    int i;
+
+    if (sCycleCount < 0) {
+        const char *list = getenv("PORT_FOLLOWER_CYCLE");
+        TPokeData *tpoke;
+
+        sCycleCount = 0;
+        if (list == NULL || list[0] == 0) {
+            return 0;
+        }
+        sCycleObj = malloc(700 * sizeof(u16));
+        sCycleSpecies = malloc(700 * sizeof(u16));
+        tpoke = LoadTPokeData(Field_GetHeapID(field));
+        if (list[0] == 'a' && list[1] == 'l' && list[2] == 'l') {
+            for (i = 1; i <= 649; i++) {
+                CycleAdd(tpoke, (u16)i);
+            }
+        } else {
+            const char *c = list;
+
+            while (*c != 0 && sCycleCount < 700) {
+                int n = atoi(c);
+
+                if (n > 0 && n <= 649) {
+                    CycleAdd(tpoke, (u16)n);
+                }
+                while (*c != 0 && *c != ',') c++;
+                if (*c == ',') c++;
+            }
+        }
+        FreeTPokeData(tpoke);
+        NitroPort_Log("[follower] cycle: %d species", sCycleCount);
+    }
+    if (sCycleCount == 0) {
+        return 0;
+    }
+    {
+        const char *sec = getenv("PORT_FOLLOWER_SECONDS");
+        int seconds = sec != NULL && atoi(sec) > 0 ? atoi(sec) : 5;
+
+        i = (int)(sCycleFrames++ / (u32)(seconds * 60)) % sCycleCount;
+    }
+    if (i != sCycleLast) {
+        sCycleLast = i;
+        NitroPort_Log("[follower] cycle %d/%d: species %u, model 0x%x", i + 1, sCycleCount, sCycleSpecies[i], sCycleObj[i]);
+    }
+    return sCycleObj[i];
+}
+
 static u16 FollowerObjCode(Field *field, GameData *gameData)
 {
     PokeParty *party = GameData_GetParty(gameData);
     int i, count = PokeParty_GetPkmCount(party);
+
+    {
+        u16 cycled = FollowerCycleObjCode(field);
+
+        if (cycled != 0) {
+            return cycled;
+        }
+    }
 
     for (i = 0; i < count; i++) {
         PartyPkm *pkm = PokeParty_GetPkm(party, i);
