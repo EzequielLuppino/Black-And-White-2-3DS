@@ -840,6 +840,170 @@ static void IdleSpin(void *arg)
     }
 }
 
+/* PORT_PROF=1 (a profiling build, make PORT_PROF=1: the game's code with
+ * -finstrument-functions): a sampler on core 0, 1000 times a second, notes
+ * what core 0 is doing: the geometry thread or the 3D's drawing thread
+ * (their NITRO_WHERE), the game's function (the hooks' last: a function
+ * entered, or the place returned to), or nothing. Every 10 s the log's
+ * [prof] lines: the counts, and the game's 40 likeliest places (addresses,
+ * addr2line on the ELF). */
+/* (one slot: only the game's code has the hooks, and it runs on the game's
+ * thread alone. With the port's code hooked too, each thread's slot in its
+ * thread-local storage, the console crashed at start, 2026-12-10) */
+static void *volatile sProfSlot;
+/* (a spinner at the lowest priority on core 0 counts while nothing else
+ * runs there: a sample after it moved is idle, the game waiting for the
+ * V-blank among it, which no NITRO_WHERE of the game's thread shows) */
+static volatile u32 sProfIdleTick;
+void __cyg_profile_func_enter(void *fn, void *site) __attribute__((no_instrument_function));
+void __cyg_profile_func_exit(void *fn, void *site) __attribute__((no_instrument_function));
+void __cyg_profile_func_enter(void *fn, void *site)
+{
+    (void)site;
+    sProfSlot = fn;
+}
+void __cyg_profile_func_exit(void *fn, void *site)
+{
+    (void)fn;
+    sProfSlot = site;
+}
+
+#define PROF_SLOTS 4096
+static uintptr_t sProfAddr[PROF_SLOTS];
+static u32 sProfCount[PROF_SLOTS];
+static u32 sProfCat[6];   /* (game, geometry, 3D drawing, game waiting, idle, table full) */
+/* (with the game's samples: its thread's NITRO_WHERE then, the frame hook's
+ * step, and the display's, where[4]: what the port's code was doing when
+ * the hooks' last place was the game's loop) */
+#define PROF_WHERE 64
+static const char *sProfWhere[2][PROF_WHERE];
+static u32 sProfWhereCount[2][PROF_WHERE];
+
+static void ProfWhereNote(int t, const char *w) __attribute__((no_instrument_function));
+static void ProfWhereNote(int t, const char *w)
+{
+    int k;
+
+    for (k = 0; k < PROF_WHERE; k++) {
+        if (sProfWhere[t][k] == w || sProfWhere[t][k] == NULL) {
+            sProfWhere[t][k] = w;
+            sProfWhereCount[t][k]++;
+            return;
+        }
+    }
+}
+
+static int ProfBusy(const char *w)
+{
+    return w != NULL && strstr(w, "wait") == NULL && strstr(w, "idle") == NULL && strstr(w, "sleeps") == NULL;
+}
+
+static void ProfSpin(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sProfIdleTick++;
+    }
+}
+
+static void ProfSample(void)
+{
+    const char *g = NitroPort_Where[0], *geo = NitroPort_Where[1], *gpu = NitroPort_Where[3];
+    int gameWaits = g != NULL && strstr(g, "wait") != NULL;
+    static u32 lastIdle;
+    u32 idle = sProfIdleTick;
+
+    if (idle != lastIdle) {
+        lastIdle = idle;
+        sProfCat[4]++;
+    } else if (ProfBusy(geo)) {
+        sProfCat[1]++;
+    } else if (!gameWaits) {
+        uintptr_t a = (uintptr_t)sProfSlot;
+        unsigned h = (unsigned)((a >> 2) * 2654435761u) % PROF_SLOTS, k;
+
+        sProfCat[0]++;
+        for (k = 0; k < PROF_SLOTS; k++, h = (h + 1) % PROF_SLOTS) {
+            if (sProfAddr[h] == a || sProfAddr[h] == 0) {
+                sProfAddr[h] = a;
+                sProfCount[h]++;
+                break;
+            }
+        }
+        if (k == PROF_SLOTS) {
+            sProfCat[5]++;
+        }
+    } else if (ProfBusy(gpu)) {
+        sProfCat[2]++;
+    } else {
+        sProfCat[3]++;
+    }
+}
+
+static void ProfDump(void)
+{
+    int n, k;
+
+    NitroPort_Log("[prof] samples: game %lu, geometry %lu, 3D drawing %lu, game waiting %lu, idle %lu, lost %lu",
+                  (unsigned long)sProfCat[0], (unsigned long)sProfCat[1], (unsigned long)sProfCat[2],
+                  (unsigned long)sProfCat[3], (unsigned long)sProfCat[4], (unsigned long)sProfCat[5]);
+    for (n = 0; n < 40; n++) {
+        int best = -1;
+
+        for (k = 0; k < PROF_SLOTS; k++) {
+            if (sProfCount[k] != 0 && (best < 0 || sProfCount[k] > sProfCount[best])) {
+                best = k;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        NitroPort_Log("[prof] %08lx %lu", (unsigned long)sProfAddr[best], (unsigned long)sProfCount[best]);
+        sProfCount[best] = 0;
+    }
+    memset(sProfAddr, 0, sizeof(sProfAddr));
+    memset(sProfCount, 0, sizeof(sProfCount));
+    memset(sProfCat, 0, sizeof(sProfCat));
+}
+
+static void ProfThread(void *arg)
+{
+    u64 next = svcGetSystemTick() + 10ull * SYSCLOCK_ARM11;
+
+    (void)arg;
+    for (;;) {
+        svcSleepThread(1000000LL);
+        /* (closing: no more samples or log lines, the services going) */
+        if (__atomic_load_n(&sExiting, __ATOMIC_SEQ_CST)) {
+            for (;;) {
+                svcSleepThread(1000000000LL);
+            }
+        }
+        ProfSample();
+        if (svcGetSystemTick() >= next) {
+            ProfDump();
+            next = svcGetSystemTick() + 10ull * SYSCLOCK_ARM11;
+        }
+    }
+}
+
+static void ProfStart(void)
+{
+    const char *v = getenv("PORT_PROF");
+
+    if (v == NULL || atoi(v) == 0) {
+        return;
+    }
+    if (threadCreate(ProfSpin, NULL, 4 * 1024, 0x3F, 0, true) == NULL) {
+        NitroPort_Log("[prof] no idle spinner");
+    }
+    if (threadCreate(ProfThread, NULL, 16 * 1024, 0x18, 0, true) == NULL) {
+        NitroPort_Log("[prof] no sampler thread");
+        return;
+    }
+    NitroPort_Log("[prof] sampling core 0 (PORT_PROF)");
+}
+
 static void IdleMeterStart(void)
 {
     uintptr_t core;
@@ -6475,6 +6639,7 @@ int main(int argc, char **argv)
     StopAt(2);
 #if PORT_DEBUG
     IdleMeterStart();
+    ProfStart();
     if (getenv("PORT_CONV_KEEP") != NULL) {
         NitroPort_Gx3dConvertSplitKeep = atoi(getenv("PORT_CONV_KEEP"));
         NitroPort_Log("[display] the display thread converts %d/16 of the 3D image (PORT_CONV_KEEP)",

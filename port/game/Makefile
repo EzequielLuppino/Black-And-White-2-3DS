@@ -36,6 +36,12 @@ PORT_OBJS := $(patsubst $(PORT)/%.c,$(OUT)/port/%.o,$(PORT_SRCS))
 OVERLAY_TABLE_O := $(OUT)/gen/overlay_table.o
 
 CFLAGS := $(PORT_CFLAGS) $(PORT_INCLUDES)
+# PORT_PROF=1: the game's code with -finstrument-functions, for PORT_PROF's
+# sampler (main_3ds.c); a profiling build only, slower (a clean build:
+# make doesn't track the flags)
+ifeq ($(PORT_PROF),1)
+CFLAGS += -finstrument-functions
+endif
 
 .PHONY: all lib program clean
 
