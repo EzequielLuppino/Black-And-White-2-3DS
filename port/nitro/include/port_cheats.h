@@ -60,6 +60,9 @@ void PortDebug_RequestWarp(int zoneId);
  * story companion walking with the player, the rail maps). */
 #define PORT_FOLLOWER_UID 0xf0
 void PortFollower_Frame(Field *field);
+/* Fills a carrier object code's texture file with the icon of the species
+ * it stands for, as it loads (field_actor_billboard.c) */
+void PortFollower_PatchTexture(void *file, u16 objCode);
 GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field);
 
 /* The quick field menu: whether it's on, and X pressed in the field with no

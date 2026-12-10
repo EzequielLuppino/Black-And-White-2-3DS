@@ -8,6 +8,9 @@
 #include "gfl/arc.h"
 #include "gfl/billboard_actor.h"
 #include "gfl/g3d.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 #include "gfl/heap.h"
 #include "nitro/fx.h"
 #include "nitro/mi.h"
@@ -529,6 +532,10 @@ static void FldBillboardActor_LoadCachedMaterial(FieldBillboardActor *billboardA
     int mode = -1;
     u16 mat;
 
+#ifdef SDK_PORT_3DS
+    // The port's following Pokémon: a species without a walking model is drawn as its icon (port_cheats.c)
+    PortFollower_PatchTexture(GFL_G3DResGetResData(resource), objCode);
+#endif
     if (flags & 2) {
         mode = 2;
     }

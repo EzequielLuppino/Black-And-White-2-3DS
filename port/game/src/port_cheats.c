@@ -45,6 +45,9 @@
 #include "field/player_state.h"
 #include "system/tpoke_data.h"
 #include "constants/pokemon.h"
+#include "constants/arc.h"
+#include "gfl/arc.h"
+#include "gfl/heap.h"
 
 extern void NitroPort_Log(const char *fmt, ...);
 /* (the FPS counter's: port/game/app/port_osd.c; -1 hides it) */
@@ -641,38 +644,124 @@ GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field)
 
 /* ------------------------------------------------- the following Pokemon */
 
-/* The lead's walking model, kept until the lead changes (species, sex,
- * form): 0 none (no healthy Pokemon, or one without a walking model). */
-static u16 sFollowerKey[3] = { 0xffff, 0xffff, 0xffff };
-static u16 sFollowerObj;
-/* Hidden by the port (made, or in an event): shown once it stands next to
- * the player, not on the player's tile. */
-static int sFollowerHeld;
+/* The species with no walking model (103 of Unova's) walk as their party
+ * icon: one of two carrier object codes, 8-frame 32 x 32 sprites of rare
+ * forms, whose texture is filled from the icon as it loads (the icon for up
+ * and down and left, mirrored for right; its two frames make the steps).
+ * Two, used in turn, so the follower's change of look always loads anew. */
+static const u16 sCarriers[2] = { 0x1211, 0x11fd };
+static u16 sCarrierPkm[2][3];
+static int sCarrierNext;
+static u16 sFollowerHeap;
+
+static u16 FollowerIconCarrier(u16 species, u16 form, u16 sex)
+{
+    int k = sCarrierNext;
+
+    sCarrierNext ^= 1;
+    sCarrierPkm[k][0] = species;
+    sCarrierPkm[k][1] = form;
+    sCarrierPkm[k][2] = sex;
+    NitroPort_Log("[follower] species %u walks as its icon (carrier 0x%x)", species, sCarriers[k]);
+    return sCarriers[k];
+}
+
+static u32 Rd32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
+
+void PortFollower_PatchTexture(void *file, u16 objCode)
+{
+    u8 *f = file, *tex0, *texels, *icon, *palFile, *chr;
+    u16 *pal;
+    const u16 *iconPal;
+    int k, frame, x, y, lowest = -1, shift;
+
+    for (k = 0; k < 2 && sCarriers[k] != objCode; k++) {
+    }
+    if (k == 2 || sCarrierPkm[k][0] == 0 || f == NULL || f[0] != 'B' || f[1] != 'T' || f[2] != 'X' || f[3] != '0') {
+        return;
+    }
+    tex0 = f + Rd32(f + 0x10);
+    if (tex0[0] != 'T' || tex0[1] != 'E' || tex0[2] != 'X' || tex0[3] != '0') {
+        return;
+    }
+    texels = tex0 + Rd32(tex0 + 20);
+    pal = (u16 *)(tex0 + Rd32(tex0 + 56));
+    icon = GFL_ArcSysReadHeapNew(ARCID_POKEICON,
+                                 PokeParty_GetIconIndex(sCarrierPkm[k][0], sCarrierPkm[k][1], sCarrierPkm[k][2], FALSE),
+                                 sFollowerHeap);
+    palFile = GFL_ArcSysReadHeapNew(ARCID_POKEICON, PokeIcon_GetPaletteFile(), sFollowerHeap);
+    if (icon == NULL || palFile == NULL) {
+        if (icon != NULL) GFL_HeapFree(icon);
+        if (palFile != NULL) GFL_HeapFree(palFile);
+        return;
+    }
+    chr = icon + 0x30;   /* (the RAHC block at 0x10, its pixels 0x20 into it: 2 frames of 4 x 4 tiles) */
+    iconPal = (const u16 *)(palFile + 0x28 + 0x20 * PokeIcon_GetPalette(sCarrierPkm[k][0], sCarrierPkm[k][1],
+                                                                           sCarrierPkm[k][2], FALSE));
+#define ICON_PX(fr, px, py) ((chr[(fr) * 512 + (((py) >> 3) * 4 + ((px) >> 3)) * 32 + ((py) & 7) * 4 + (((px) & 7) >> 1)] \
+                              >> (((px) & 1) * 4)) & 15)
+    for (y = 0; y < 32; y++) {
+        for (x = 0; x < 32; x++) {
+            if (ICON_PX(0, x, y) != 0 || ICON_PX(1, x, y) != 0) {
+                lowest = y;
+            }
+        }
+    }
+    /* (standing on the same line as the walking models, whose feet are at 29) */
+    shift = lowest < 0 ? 0 : 29 - lowest;
+    for (frame = 0; frame < 8; frame++) {
+        int dir = frame >> 1, step = frame & 1;
+        u8 *out = texels + frame * 512;
+
+        for (y = 0; y < 32; y++) {
+            for (x = 0; x < 32; x += 2) {
+                int sy = y - shift, i0 = 0, i1 = 0;
+
+                if (sy >= 0 && sy < 32) {
+                    int sx0 = dir == 3 ? 31 - x : x, sx1 = dir == 3 ? 30 - x : x + 1;
+
+                    i0 = ICON_PX(step, sx0, sy);
+                    i1 = ICON_PX(step, sx1, sy);
+                }
+                out[y * 16 + (x >> 1)] = (u8)(i0 | (i1 << 4));
+            }
+        }
+    }
+#undef ICON_PX
+    for (x = 0; x < 16; x++) {
+        pal[x] = iconPal[x];
+    }
+    GFL_HeapFree(icon);
+    GFL_HeapFree(palFile);
+    NitroPort_Log("[follower] icon of species %u drawn into carrier 0x%x", sCarrierPkm[k][0], objCode);
+}
 
 /* Debug: env.txt's PORT_FOLLOWER_CYCLE (species numbers, comma-separated,
  * or "all") shows each in turn as the follower, PORT_FOLLOWER_SECONDS
- * apiece (default 5). Species without a walking model are skipped. Only
- * debug builds load env.txt, so a release build never cycles. */
+ * apiece (default 5). Only debug builds load env.txt, so a release build
+ * never cycles. */
 /* (the C library's: the game's include path has its own stdlib.h) */
 extern char *getenv(const char *name);
 extern int atoi(const char *s);
 extern void *malloc(unsigned int size);
 static u16 *sCycleObj, *sCycleSpecies;
 static int sCycleCount = -1, sCycleLast = -1;
+static u16 sCycleCur;
 static u32 sCycleFrames;
 
 static void CycleAdd(TPokeData *tpoke, u16 species)
 {
     u16 sex;
 
+    sCycleSpecies[sCycleCount] = species;
+    sCycleObj[sCycleCount] = 0;   /* (none: its icon) */
     for (sex = 0; sex < 3; sex++) {
         if (GetFieldPokemonActorLUTIndex_(tpoke, species, sex, 0) != TPOKE_INDEX_NONE) {
-            sCycleSpecies[sCycleCount] = species;
-            sCycleObj[sCycleCount++] = GetPokemonFieldOBJCODE(tpoke, species, sex, 0);
-            return;
+            sCycleObj[sCycleCount] = GetPokemonFieldOBJCODE(tpoke, species, sex, 0);
+            break;
         }
     }
-    NitroPort_Log("[follower] cycle: species %u has no walking model, skipped", species);
+    sCycleCount++;
 }
 
 static u16 FollowerCycleObjCode(Field *field)
@@ -721,10 +810,19 @@ static u16 FollowerCycleObjCode(Field *field)
     }
     if (i != sCycleLast) {
         sCycleLast = i;
-        NitroPort_Log("[follower] cycle %d/%d: species %u, model 0x%x", i + 1, sCycleCount, sCycleSpecies[i], sCycleObj[i]);
+        sCycleCur = sCycleObj[i] != 0 ? sCycleObj[i] : FollowerIconCarrier(sCycleSpecies[i], 0, 0);
+        NitroPort_Log("[follower] cycle %d/%d: species %u, model 0x%x", i + 1, sCycleCount, sCycleSpecies[i], sCycleCur);
     }
-    return sCycleObj[i];
+    return sCycleCur;
 }
+
+/* The lead's walking model, kept until the lead changes (species, sex,
+ * form): 0 none (no healthy Pokemon). */
+static u16 sFollowerKey[3] = { 0xffff, 0xffff, 0xffff };
+static u16 sFollowerObj;
+/* Hidden by the port (made, or in an event): shown once it stands next to
+ * the player, not on the player's tile. */
+static int sFollowerHeld;
 
 static u16 FollowerObjCode(Field *field, GameData *gameData)
 {
@@ -738,7 +836,6 @@ static u16 FollowerObjCode(Field *field, GameData *gameData)
             return cycled;
         }
     }
-
     for (i = 0; i < count; i++) {
         PartyPkm *pkm = PokeParty_GetPkm(party, i);
         u16 species, form, sex;
@@ -753,7 +850,8 @@ static u16 FollowerObjCode(Field *field, GameData *gameData)
             TPokeData *tpoke = LoadTPokeData(Field_GetHeapID(field));
             int index = GetFieldPokemonActorLUTIndex_(tpoke, species, sex, form);
 
-            sFollowerObj = index == TPOKE_INDEX_NONE ? 0 : GetPokemonFieldOBJCODE(tpoke, species, sex, form);
+            sFollowerObj = index == TPOKE_INDEX_NONE ? FollowerIconCarrier(species, form, sex)
+                                                     : GetPokemonFieldOBJCODE(tpoke, species, sex, form);
             FreeTPokeData(tpoke);
             sFollowerKey[0] = species;
             sFollowerKey[1] = sex;
@@ -776,6 +874,7 @@ void PortFollower_Frame(Field *field)
     u16 obj = 0;
     int dx, dz;
 
+    sFollowerHeap = Field_GetHeapID(field);
     if (player != NULL && fieldPlayer != NULL && NitroPort_Option(NITRO_OPT_FOLLOWER) &&
         !GameData_CheckPairFlag(gameData) && FieldPlayer_GetExState(fieldPlayer) == FLD_PLAYER_EXSTATE_NONE &&
         !CheckActorFlag(player, ACTOR_FLAG_RAIL)) {
@@ -787,6 +886,21 @@ void PortFollower_Frame(Field *field)
         }
         return;
     }
+    if (actor != NULL && FldAct_GetObjCode(actor) != obj) {
+        /* (a new look: a new actor where it stands, its old texture let go, so a carrier always loads anew) */
+        s16 x = GetGPosX(actor), z = GetGPosZ(actor);
+        u16 dir = GetActorFaceDir(actor);
+        BOOL hidden = IsActorHidden(actor);
+
+        DeleteActor(actor);
+        actor = CreateNewActorByParam(mmSys, x, z, dir, PORT_FOLLOWER_UID, obj, MOVE_CODE_FOLLOW_PLAYER,
+                                      GetActorZoneID(player));
+        if (actor == NULL) {
+            return;
+        }
+        SetActorHidden(actor, hidden);
+        SetActorFlag256(actor, hidden);
+    }
     if (actor == NULL) {
         actor = CreateNewActorByParam(mmSys, GetGPosX(player), GetGPosZ(player), GetActorFaceDir(player),
                                       PORT_FOLLOWER_UID, obj, MOVE_CODE_FOLLOW_PLAYER, GetActorZoneID(player));
@@ -796,8 +910,6 @@ void PortFollower_Frame(Field *field)
         SetActorHidden(actor, TRUE);
         SetActorFlag256(actor, TRUE);
         sFollowerHeld = 1;
-    } else if (FldAct_GetObjCode(actor) != obj) {
-        FldAct_SwapObjCode(actor, obj);
     }
     if (GSYS_GetEventRunningFlag(gsys)) {
         /* (scenes, doors, menus: out of the way until it's over) */
