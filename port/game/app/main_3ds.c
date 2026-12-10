@@ -6496,6 +6496,10 @@ int main(int argc, char **argv)
             NitroPort_Log("[pokebw2] the game file: %s", chosen);
         }
     }
+    /* A newer save from TWiLight Menu++ beside the game file: asked about
+     * once a save, before the game opens black2.sav (Quick Start: not asked) */
+    RomPick_OfferTwilightSave(NitroPort_GameFile(), SAVE_PATH, DATA_DIR "/twilight-save-seen.txt",
+                              NitroPort_Option(NITRO_OPT_QUICK_START));
     /* The PICA200 renderer (the reference port's classic path,
      * port_gx3d_pica.c): the 3D scenes then go to the GPU. It doesn't draw
      * the in-between scenes yet, so the interpolation is off with it.

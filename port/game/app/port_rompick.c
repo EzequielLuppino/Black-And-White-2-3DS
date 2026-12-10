@@ -622,3 +622,186 @@ int RomPick_Run(char *out, size_t outSize)
     gfxSet3D(true);
     return result;
 }
+
+/* ------------------------------------------------- TWiLight Menu++'s saves */
+
+#define DS_SAVE_SIZE (512 * 1024)
+
+/* A file's checksum (FNV-1a over its bytes), 0 if it isn't a DS save's size
+ * or can't be read. */
+static uint32_t SaveSum(const char *path, uint8_t *buf)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    uint32_t h = 2166136261u;
+
+    if (f == NULL) {
+        return 0;
+    }
+    n = fread(buf, 1, DS_SAVE_SIZE + 1, f);
+    fclose(f);
+    if (n != DS_SAVE_SIZE) {
+        NitroPort_Log("[twilight] %s: %lu bytes, not a DS save's", path, (unsigned long)n);
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++) {
+        h = (h ^ buf[i]) * 16777619u;
+    }
+    return h ? h : 1;
+}
+
+static u64 MTime(const char *path)
+{
+    u64 t = 0;
+
+    if (R_FAILED(archive_getmtime(path, &t))) {
+        return 0;
+    }
+    return t;
+}
+
+static int CopyFile(const char *from, const char *to, uint8_t *buf)
+{
+    FILE *f = fopen(from, "rb");
+    size_t n;
+
+    if (f == NULL) {
+        return 0;
+    }
+    n = fread(buf, 1, DS_SAVE_SIZE, f);
+    fclose(f);
+    if (n != DS_SAVE_SIZE || (f = fopen(to, "wb")) == NULL) {
+        return 0;
+    }
+    n = fwrite(buf, 1, DS_SAVE_SIZE, f);
+    return fclose(f) == 0 && n == DS_SAVE_SIZE;
+}
+
+/* The question, on the upper screen; the lower one plain. */
+static void DrawTwilight(const char *file, const char *status)
+{
+    char s[96];
+
+    PortOsd_Rect(&sTop, 0, 0, TOP_W - 1, SCR_H - 1, PORT_OSD_BACK);
+    Card(&sTop, 30, 30, 369, 209);
+    TextCentered(&sTop, 200, 44, "BLACK AND WHITE 2 3DS", PORT_OSD_INK);
+    PortOsd_Rect(&sTop, 42, 60, 357, 60, PORT_OSD_DIVIDER);
+    TextCentered(&sTop, 200, 72, "A NEWER SAVE FROM TWILIGHT MENU++", PORT_OSD_VALUE);
+    Shown(s, sizeof(s), file);
+    Fit(s, 320, 1);
+    TextCentered(&sTop, 200, 92, s, PORT_OSD_INK);
+    TextCentered(&sTop, 200, 112, "USE IT HERE? THIS GAME'S SAVE IS KEPT", PORT_OSD_INK);
+    TextCentered(&sTop, 200, 124, "AS BLACK2.SAV.BEFORE-TWILIGHT", PORT_OSD_INK);
+    TextCentered(&sTop, 200, 150, "A USE IT   B KEEP THIS GAME'S SAVE", PORT_OSD_INK_OFF);
+    if (status != NULL && status[0]) {
+        TextCentered(&sTop, 200, 176, status, PORT_OSD_VALUE);
+    }
+    PortOsd_Rect(&sBot, 0, 0, BOT_W - 1, SCR_H - 1, PORT_OSD_BACK);
+    Present();
+}
+
+int RomPick_OfferTwilightSave(const char *gameFile, const char *savePath, const char *seenPath, int quickStart)
+{
+    static uint8_t buf[DS_SAVE_SIZE + 1];
+    char dir[512], base[256], cand[2][800];
+    const char *slash, *name;
+    uint32_t ours, theirs, seen = 0;
+    int i, best = -1;
+    uint32_t bestSum = 0;
+    u64 bestTime = 0;
+    FILE *f;
+
+    if (gameFile == NULL || gameFile[0] == '\0') {
+        return 0;
+    }
+    slash = strrchr(gameFile, '/');
+    if (slash == NULL) {
+        return 0;
+    }
+    snprintf(dir, sizeof(dir), "%.*s", (int)(slash - gameFile), gameFile);
+    name = slash + 1;
+    snprintf(base, sizeof(base), "%s", name);
+    if (strlen(base) > 4 && strcasecmp(base + strlen(base) - 4, ".nds") == 0) {
+        base[strlen(base) - 4] = '\0';
+    }
+    /* (TWiLight's two places: a saves folder beside the ROM, its default, or beside the ROM itself) */
+    snprintf(cand[0], sizeof(cand[0]), "%s/saves/%s.sav", dir, base);
+    snprintf(cand[1], sizeof(cand[1]), "%s/%s.sav", dir, base);
+    if ((f = fopen(seenPath, "r")) != NULL) {
+        unsigned long v;
+
+        if (fscanf(f, "%lx", &v) == 1) {
+            seen = (uint32_t)v;
+        }
+        fclose(f);
+    }
+    ours = SaveSum(savePath, buf);
+    for (i = 0; i < 2; i++) {
+        u64 t;
+
+        theirs = SaveSum(cand[i], buf);
+        /* (a save that differs from this game's and wasn't offered before:
+         * the files' times aren't to be trusted, Azahar's came out as
+         * nonsense, so "newer" is "not this one and not seen") */
+        if (theirs == 0 || theirs == ours || theirs == seen) {
+            continue;
+        }
+        t = MTime(cand[i]);
+        if (best < 0 || t > bestTime) {
+            best = i;
+            bestSum = theirs;
+            bestTime = t;
+        }
+    }
+    if (best < 0) {
+        return 0;
+    }
+    if (quickStart) {
+        NitroPort_Log("[twilight] a newer save, %s: not asked (quick start)", cand[best]);
+        return 0;
+    }
+    NitroPort_Log("[twilight] a newer save: %s", cand[best]);
+    gfxSet3D(false);
+    while (aptMainLoop()) {
+        u32 down;
+
+        /* (drawn each frame: the screens are double-buffered) */
+        DrawTwilight(cand[best], NULL);
+        hidScanInput();
+        down = hidKeysDown();
+        if (down & (KEY_A | KEY_B)) {
+            int imported = 0;
+
+            if (down & KEY_A) {
+                char backup[600];
+
+                snprintf(backup, sizeof(backup), "%s.before-twilight", savePath);
+                if (ours == 0 || CopyFile(savePath, backup, buf)) {
+                    imported = CopyFile(cand[best], savePath, buf);
+                }
+                for (i = 0; !imported && i < 120; i++) {
+                    DrawTwilight(cand[best], "COULDN'T COPY IT: THIS GAME'S SAVE IS KEPT");
+                }
+                NitroPort_Log("[twilight] %s", imported ? "imported (the old save: .before-twilight)" : "import failed");
+            } else {
+                NitroPort_Log("[twilight] kept this game's save");
+            }
+            /* (asked once a save: the next question is for another one) */
+            if ((f = fopen(seenPath, "w")) != NULL) {
+                fprintf(f, "%08lx\n", (unsigned long)bestSum);
+                fclose(f);
+            }
+            /* (both screens black in both buffers: the game draws the DS's
+             * picture in their middle, and the question stayed in the
+             * margins) */
+            for (i = 0; i < 2; i++) {
+                PortOsd_Rect(&sTop, 0, 0, TOP_W - 1, SCR_H - 1, 0);
+                PortOsd_Rect(&sBot, 0, 0, BOT_W - 1, SCR_H - 1, 0);
+                Present();
+            }
+            gfxSet3D(true);
+            return imported;
+        }
+    }
+    return 0;
+}

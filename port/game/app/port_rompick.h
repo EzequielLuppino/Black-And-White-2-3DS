@@ -20,4 +20,13 @@ int RomPick_QuickCheck(const char *path);
  * program is closing (HOME menu's close). */
 int RomPick_Run(char *out, size_t outSize);
 
+/* A newer save of this game from TWiLight Menu++ (beside the game file, in
+ * its saves folder or by itself, NAME.sav, a raw 512 KB DS save as this
+ * game's): if there's one that differs from savePath, is newer, and hasn't
+ * been offered before (its checksum in seenPath), the player is asked
+ * whether to use it; savePath is kept as savePath.before-twilight first.
+ * Not asked with quickStart. 1 if it was imported. (gfx up, before the
+ * game opens its save; TWiLight's file is only read.) */
+int RomPick_OfferTwilightSave(const char *gameFile, const char *savePath, const char *seenPath, int quickStart);
+
 #endif /* POKEBW2_PORT_ROMPICK_H */
