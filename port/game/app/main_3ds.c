@@ -2136,6 +2136,12 @@ static u32 sOverAny;
  * count when sOver[0] was last hashed, with that hash: the 2D in front was
  * hashed every frame, 144 KB, though it changes only when drawn) */
 static u32 sOverSerial, sOverHashedSerial = 0xFFFFFFFFu, sOverHash;
+/* (the same for the 2D behind, sUnder[0], drawn at the same time: hashed
+ * every frame, 96 KB, 1.6 ms of an Old 3DS's frame in the field; and the
+ * count each slot's wider sides were made at, plus one, 0 for none: made
+ * every frame, 2026-12-09) */
+static u32 sUnderHashedSerial = 0xFFFFFFFFu, sUnderHash;
+static u32 sSlotSidesSerial[PRESENT_SLOTS];
 
 /* (the 2D in front, row by row: each row's hash, of its colours and alphas,
  * for the picture last hashed (sOverHashedSerial); and for each slot the
@@ -2438,8 +2444,15 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
     PROBE_BEGIN(12);
 #endif
     {
-        u32 t = PresentHashWords(topLeft, 256 * 192 / 2, 0x811C9DC5u);
+        u32 t;
 
+        if (topLeft == sUnder[0] && sUnderHashedSerial == sOverSerial) {
+            t = sUnderHash;   /* (engine A not drawn since it was hashed) */
+        } else {
+            t = PresentHashWords(topLeft, 256 * 192 / 2, 0x811C9DC5u);
+            sUnderHashedSerial = topLeft == sUnder[0] ? sOverSerial : 0xFFFFFFFFu;
+            sUnderHash = t;
+        }
         if (sSlotTag[slot][TAG_TOP] != t) {
             PresentConvert(sPresentPics[slot][0], topLeft);
             sSlotUnderUniform[slot] = PresentUniform(topLeft, &sSlotUnderColor[slot]);
@@ -2601,7 +2614,11 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
         c->tiled = sPresentTiled;
         c->sides = NULL;
         if (sWideCanvasNow && sPresentSides[slot] != NULL && sPresentTiled) {
-            PresentSides(sPresentSides[slot]);
+            /* (made again only when engine A was drawn since) */
+            if (sSlotSidesSerial[slot] != sOverSerial + 1u) {
+                PresentSides(sPresentSides[slot]);
+                sSlotSidesSerial[slot] = sOverSerial + 1u;
+            }
             c->sides = sPresentSides[slot];
         }
 #if PORT_DEBUG
