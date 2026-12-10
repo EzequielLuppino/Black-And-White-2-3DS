@@ -118,6 +118,8 @@ void NitroPort_VBlankIrqActive(int on);
  * interleaved left/right 16-bit samples); the game's thread delivers the
  * driver's alarm replies each frame. */
 void NitroPort_SoundRender(int16_t *stereo, size_t frames);
+/* The output's samples a second (before the sound starts; 0: 32768) */
+void NitroPort_SetSoundRate(uint32_t rate);
 void NitroPort_SoundPumpReplies(void);
 
 /* The sound driver's last commands (port_snd.c): the stall detector dumps

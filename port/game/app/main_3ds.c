@@ -108,6 +108,8 @@ extern uint64_t NitroPort_SpendVBlankTicks;
 extern uint32_t NitroPort_SpendVBlanks;
 void NitroPort_ThreadTurnMax(uint64_t *ticks, uint32_t *id, uint32_t *prio, uintptr_t *entry);
 extern uint64_t NitroPort_SoundPumpLockWaitMax, NitroPort_SoundPumpReplyMax, NitroPort_SoundHoldMax;
+/* (port_snd.c: the sound's output rate, before it starts) */
+void NitroPort_SetSoundRate(uint32_t rate);
 static char sLogBuf[2][128 * 1024];   /* (NitroPort_Log's lines, LogFlush's to write) */
 static u32 sLogDropped;   /* (lines that didn't fit, since the last flush) */
 static size_t sLogUsed;
@@ -4852,6 +4854,8 @@ void NitroPort_Terminate(void)
  * ahead in a burst, which a music stream's refills have to keep up with;
  * 512-sample steps crackled on the console) */
 #define AUDIO_FRAMES 256
+/* (the output's samples a second: main sets it, before the sound starts) */
+static int sSoundRateHz = 32768;
 #define AUDIO_BUFFERS 8
 
 static Thread sSoundThread;
@@ -4909,7 +4913,7 @@ static void SoundMain(void *arg)
             sProbeSum[6] += svcGetSystemTick() - t;
             sProbeName[6] = "sound";
 #endif
-            svcSleepThread((s64)AUDIO_FRAMES * 1000000000LL / 32768);
+            svcSleepThread((s64)AUDIO_FRAMES * 1000000000LL / sSoundRateHz);
         }
     }
     threadExit(0);
@@ -4931,14 +4935,14 @@ static void StartSound(s32 priority)
             ndspSetOutputMode(NDSP_OUTPUT_STEREO);
             ndspChnReset(0);
             ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
-            ndspChnSetRate(0, 32768.0f);
+            ndspChnSetRate(0, (float)sSoundRateHz);
             ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
             for (i = 0; i < AUDIO_BUFFERS; i++) {
                 memset(&sSoundBuf[i], 0, sizeof(sSoundBuf[i]));
                 sSoundBuf[i].data_vaddr = &sSoundSamples[i * AUDIO_FRAMES * 2];
                 sSoundBuf[i].nsamples = AUDIO_FRAMES;
             }
-            NitroPort_Log("[audio] NDSP stereo at 32768 Hz");
+            NitroPort_Log("[audio] NDSP stereo at %d Hz", sSoundRateHz);
         }
     } else {
         NitroPort_Log("[audio] the DSP firmware is missing (sdmc:/3ds/dspfirm.cdc): the sequencer runs "
@@ -6137,6 +6141,16 @@ int main(int argc, char **argv)
     NitroPort_Log("[pokebw2] speed%s", O3dsMode() ? (isNew3ds ? ": as an Old 3DS (PORT_O3DS), 268 MHz, cores 0 and 1"
                                                               : ": an Old 3DS, 268 MHz, cores 0 and 1")
                                                   : ": a New 3DS, 804 MHz");
+    /* The sound's output rate: half as an Old 3DS, where the mixing took
+     * 22 ms of core 1's in a 56 ms frame in the field (2026-12-09);
+     * PORT_SOUND_RATE=N, debug builds */
+    sSoundRateHz = O3dsMode() ? 16384 : 32768;
+#if PORT_DEBUG
+    if (getenv("PORT_SOUND_RATE") != NULL && atoi(getenv("PORT_SOUND_RATE")) >= 8000) {
+        sSoundRateHz = atoi(getenv("PORT_SOUND_RATE"));
+    }
+#endif
+    NitroPort_SetSoundRate((uint32_t)sSoundRateHz);
 
     /* PORT_CLOCKTEST: how fine each clock is, once, at start-up. Azahar's
      * svcGetSystemTick is coarse (it advances with the host's clock), so

@@ -46,7 +46,17 @@
  * in 1/33513982ths of a sample. (It was taken for 2728 microseconds once,
  * and music played 1.9 times too fast.) */
 #define SOUND_BUS_CLOCK 33513982ull
-#define SOUND_TICK_SAMPLES ((uint64_t)SND_PROC_INTERVAL * 64u * NITRO_SOUND_RATE)
+#define SOUND_TICK_SAMPLES ((uint64_t)SND_PROC_INTERVAL * 64u * sSoundRate)
+
+/* The output's samples a second: NITRO_SOUND_RATE, or another set by
+ * NitroPort_SetSoundRate before the sound starts (half as an Old 3DS: the
+ * mixing is most of the sound's time) */
+static uint32_t sSoundRate = NITRO_SOUND_RATE;
+
+void NitroPort_SetSoundRate(uint32_t rate)
+{
+    sSoundRate = rate ? rate : NITRO_SOUND_RATE;
+}
 
 /* The ARM7 copy of the SDK's own functions and shared globals (the port's
  * arm7 build, its globals renamed N7_*; see the Makefile). */
@@ -117,7 +127,7 @@ void NitroPort_ResetSoundState(void)
     sAlarmHead = sAlarmCount = 0;
     sClock = sTickPhase = 0;
     memset(sAlarms, 0, sizeof(sAlarms));
-    NitroSound_Reset(&sChip, NITRO_SOUND_RATE);
+    NitroSound_Reset(&sChip, sSoundRate);
     /* Smooth sampled sounds, as the DS's own output (and emulators) give
      * them: held samples sound harsh, with a hiss above the music. */
     sChip.interpolate = 1;
@@ -233,7 +243,7 @@ static void sound_tick(void)
 }
 
 /* Audio-side clock, completely independent of game frames and OS_Halt.
- * Exactly 32768 output samples correspond to one second; an original
+ * Exactly sSoundRate output samples (32768) correspond to one second; an original
  * sequencer tick fires every 5.2095 ms (SOUND_TICK_SAMPLES), including
  * fractional sample timing.
  *
