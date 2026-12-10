@@ -6344,6 +6344,38 @@ int main(int argc, char **argv)
 
     (void)argc;
     (void)argv;
+    {
+        /* The heaps libctru took at launch from the memory the system had
+         * free: a few MB when something before the game still held it (a run
+         * on 2026-12-10 started with 3 MB of each, ran out of a thread's
+         * stack and crashed the console). Say so and go back instead. */
+        extern u32 __ctru_heap_size, __ctru_linear_heap_size;
+
+        if (__ctru_heap_size < 16u * 1024 * 1024 || __ctru_linear_heap_size < 4u * 1024 * 1024) {
+            gfxInitDefault();
+            consoleInit(GFX_TOP, NULL);
+            printf("\n  Black and White 2 3DS\n\n"
+                   "  Not enough memory: the console gave\n"
+                   "  the game %lu KB (it needs ~40 MB).\n\n"
+                   "  Something that ran before is still\n"
+                   "  holding memory. Restart the console\n"
+                   "  (or the Homebrew Launcher) and try\n"
+                   "  again.\n\n"
+                   "  Press START to go back.\n",
+                   (unsigned long)((__ctru_heap_size + __ctru_linear_heap_size) / 1024u));
+            while (aptMainLoop()) {
+                hidScanInput();
+                if (hidKeysDown() & (KEY_START | KEY_B | KEY_A)) {
+                    break;
+                }
+                gfxFlushBuffers();
+                gfxSwapBuffers();
+                gspWaitForVBlank();
+            }
+            gfxExit();
+            return 0;
+        }
+    }
     NitroPort_CrashHandlerHere();
     /* (the main thread's handle, for the network console's restart
      * watchdog: it raises this thread's priority when the game spins) */
