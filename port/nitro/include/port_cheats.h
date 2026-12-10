@@ -48,6 +48,11 @@ void PortExtras_FillMemoryLink(MemoryLinkSave *link);
 /* Whether the start goes straight to the saved game (on, a save there, and L
  * not held). */
 BOOL PortCheats_QuickStart(void);
+/* (the debug harness's "warp ZONE": the next idle field frame flies the
+ * player to the zone's landing place, as Fly does; never set in a release
+ * build) */
+void PortDebug_RequestWarp(int zoneId);
+GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field);
 
 /* The quick field menu: whether it's on, and X pressed in the field with no
  * event running. TRUE when it has handled X, with *event the event to run

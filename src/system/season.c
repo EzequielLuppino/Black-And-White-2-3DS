@@ -4,6 +4,9 @@
 #include "nitro/rtc.h"
 #include "system/game_data.h"
 #include "system/game_system.h"
+#ifdef SDK_PORT_3DS
+#include "nitro_port_options.h"
+#endif
 
 // The seasons, which change with the month. The file's name is a guess. Function names from swan
 // (https://github.com/ds-pokemon-hacking/swan, GPL-3.0)
@@ -32,6 +35,13 @@ u8 Season_GetRealTime(void) {
 
     RTC_GetCachedDate(&date);
     season = (date.month - 1) % SEASON_COUNT;
+#ifdef SDK_PORT_3DS
+    /* (the port's cheat: the opposite season, which the game then changes
+     * to as it would at the month's turn, from the next map change) */
+    if (NitroPort_Option(NITRO_OPT_CHEAT_INVERT_SEASONS)) {
+        season = (season + SEASON_COUNT / 2) % SEASON_COUNT;
+    }
+#endif
     return season;
 }
 
@@ -44,5 +54,9 @@ u8 Season_GetPrevious(u8 season) {
 }
 
 void Season_Set(GameData *gameData, u16 season) {
+#ifdef SDK_PORT_3DS
+    extern void NitroPort_Log(const char *fmt, ...);
+    NitroPort_Log("[season] %u (was %u)", (unsigned)season, (unsigned)GameData_GetSeason(gameData));
+#endif
     GameData_SetSeason(gameData, season);
 }

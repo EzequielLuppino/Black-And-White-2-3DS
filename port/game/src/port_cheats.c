@@ -38,6 +38,8 @@
 #include "constants/version.h"
 #include "save/memory_link_savedata.h"
 #include "nitro/gx.h"
+#include "field/event_mapchange.h"
+#include "field/zone.h"
 
 extern void NitroPort_Log(const char *fmt, ...);
 /* (the FPS counter's: port/game/app/port_osd.c; -1 hides it) */
@@ -59,6 +61,9 @@ enum {
     ROW_TRADE_EVOLUTION,
     ROW_FPS_COUNTER,
     ROW_SCREEN_800PX,
+    ROW_FOLLOWER,
+    ROW_QUICK_SAVE,
+    ROW_INVERT_SEASONS,
     ROW_PC,
     ROW_SHOP,
     ROW_HEAL,
@@ -87,6 +92,9 @@ static const struct {
     [ROW_TRADE_EVOLUTION] = { "Trade evolutions by level-up", NITRO_OPT_CHEAT_TRADE_EVOLUTION },
     [ROW_FPS_COUNTER] = { "FPS counter", NITRO_OPT_FPS_COUNTER },
     [ROW_SCREEN_800PX] = { "800px screen (3D off)", NITRO_OPT_SCREEN_800PX },
+    [ROW_FOLLOWER] = { "Pok\xc3\xa9mon follows you", NITRO_OPT_FOLLOWER },
+    [ROW_QUICK_SAVE] = { "Quicker saving", NITRO_OPT_CHEAT_QUICK_SAVE },
+    [ROW_INVERT_SEASONS] = { "Invert the seasons", NITRO_OPT_CHEAT_INVERT_SEASONS },
     [ROW_PC] = { "Use the PC", -1 },
     [ROW_SHOP] = { "Shop", -1 },
     [ROW_HEAL] = { "Heal the party now", -1 },
@@ -96,7 +104,7 @@ static const struct {
     [ROW_CLOSE] = { "Close", -1 },
 };
 
-/* The list: from the upper screen's top left, 8 rows shown of the 20. */
+/* The list: from the upper screen's top left, 8 rows shown of the 23. */
 
 /* A Pokemon Center's PC, as pressing A at one: its global script (the
  * ROM's script 10090, global_10090.s: booted up, which PC, the boxes, the
@@ -600,4 +608,27 @@ void PortQuickMenu_Frame(BOOL active)
         GXS_SetMasterBrightness(-16);
         sDark = TRUE;
     }
+}
+
+
+/* The debug harness's warp (port_cheats.h): the zone asked for, -1 none. */
+static volatile int sDebugWarpZone = -1;
+
+void PortDebug_RequestWarp(int zoneId)
+{
+    sDebugWarpZone = zoneId;
+}
+
+GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field)
+{
+    static ZoneSpawnInfo spawn;
+    int zone = sDebugWarpZone;
+
+    if (zone < 0) {
+        return NULL;
+    }
+    sDebugWarpZone = -1;
+    NitroPort_Log("[debug] warp to zone %d (its landing place, as Fly)", zone);
+    LoadZoneSpawnInfoCheckRail(&spawn, (u16)zone);
+    return EventMapChange_CreateForFly(gsys, field, (u32)zone, &spawn, 1);
 }

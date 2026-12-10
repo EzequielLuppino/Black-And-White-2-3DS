@@ -62,6 +62,14 @@ static const struct {
                                  "The upper screen at its full 800 x 240 while the 3D slider is down, sharper (the 3D\n"
                                  "# effect back as the slider goes up; never on the original 2DS, which hasn't the mode):\n"
                                  "# 1 on, 0 off (400 x 240). Also in the C-Gear's cheat menu." },
+    [NITRO_OPT_CHEAT_QUICK_SAVE] = { "cheat_quick_save", 2, 0,
+                                     "Cheat: saving skips its animation, straight to \"saved\": 0 off, 1 on." },
+    [NITRO_OPT_CHEAT_INVERT_SEASONS] = { "cheat_invert_seasons", 2, 0,
+                                         "Cheat: the season opposite the date's (spring <-> autumn, summer <-> winter), "
+                                         "from the\n# next map change: 0 off, 1 on." },
+    [NITRO_OPT_FOLLOWER] = { "follower", 2, 1,
+                             "The party's first healthy Pokemon walks behind the player (hidden while surfing, "
+                             "cycling,\n# in scenes and through doors): 1 on, 0 off. Also in the C-Gear's cheat menu." },
 };
 
 static int sValue[NITRO_OPT_COUNT];

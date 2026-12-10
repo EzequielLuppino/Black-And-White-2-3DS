@@ -37,6 +37,9 @@
 #include "system/wordset.h"
 #include "text/script/global_10520.h"
 #include "text/system/report.h"
+#ifdef SDK_PORT_3DS
+#include "nitro_port_options.h"
+#endif
 
 // The report's states: it asks whether to save, saves alongside the player's animation and the subscreen's bar, says
 // how it went, and puts the subscreen back
@@ -62,6 +65,12 @@ enum {
     REPORT_STATE_BACK_END,
     REPORT_STATE_EXIT,
     REPORT_STATE_END,
+#ifdef SDK_PORT_3DS
+    // (the port's quicker-saving cheat: the save without the player's animation, the icon and the subscreen's bar,
+    // then "saved" at once)
+    REPORT_STATE_QUICK_SAVING,
+    REPORT_STATE_QUICK_PRINT,
+#endif
 };
 
 typedef struct {
@@ -171,10 +180,68 @@ u32 EventSave_Update(EventSaveWork *work, u32 *state) {
         break;
     case REPORT_STATE_WAIT_PRINT:
         if (Report_UpdatePrintQueue(work) == TRUE) {
+#ifdef SDK_PORT_3DS
+            if (NitroPort_Option(NITRO_OPT_CHEAT_QUICK_SAVE)) {
+                GameData_StartSave(GSYS_GetGameData(work->gameSystem));
+                *state = REPORT_STATE_QUICK_SAVING;
+                break;
+            }
+#endif
             Report_StartPlayerSaveSeq(work);
             *state = REPORT_STATE_WAIT_PLAYER;
         }
         break;
+#ifdef SDK_PORT_3DS
+    case REPORT_STATE_QUICK_SAVING: {
+        // (the same save, its steps run back to back in one frame as long as they finish at once, which the port's
+        // file writes do; a step that's still waiting leaves the rest to the next frame, as the game's own does)
+        int result = SAVE_RESULT_CONTINUE;
+        int steps;
+
+        for (steps = 0; steps < 2000; steps++) {
+            result = GameData_UpdateSave(GSYS_GetGameData(work->gameSystem));
+            if (result == SAVE_RESULT_OK || result == SAVE_RESULT_NG) {
+                break;
+            }
+        }
+        switch (result) {
+        case SAVE_RESULT_CONTINUE:
+        case SAVE_RESULT_LAST:
+            break;
+        case SAVE_RESULT_OK: {
+            ReportWindow *reportWindow = &work->report->window;
+
+            GFL_SndSEPlay(SEQ_SE_SAVE);
+            wordSet = GFL_WordSetSystemCreateDefault(work->heapId);
+            str = GFL_MsgDataLoadStrbufNew(work->report->msgData, Global10520_Text_SavedGame);
+            copyVarForText(wordSet, 0, GetGameDataPlayerInfo(GSYS_GetGameData(work->gameSystem)));
+            GFL_WordSetFormatStrbuf(wordSet, work->report->strbuf, str);
+            GFL_StrBufFree(str);
+            GFL_WordSetSystemFree(wordSet);
+            GFL_BitmapFill(BmpWin_GetBitmap(reportWindow->window), 15);
+            BmpWin_DrawFrame(reportWindow->window, 2, 1, 13);
+            PrintQueue_Print(work->report->printQueue, BmpWin_GetBitmap(reportWindow->window), 0, 0,
+                             work->report->strbuf, MsgBGPrinter_GetFont(work->msgBgSys));
+            reportWindow->printing = TRUE;
+            BmpWin_Transfer(reportWindow->window);
+            *state = REPORT_STATE_QUICK_PRINT;
+            break;
+        }
+        case SAVE_RESULT_NG:
+            Report_PrintMessage(work, Global10520_Text_SaveError);
+            *state = REPORT_STATE_WAIT_MESSAGE;
+            break;
+        }
+        break;
+    }
+    case REPORT_STATE_QUICK_PRINT:
+        if (Report_UpdatePrintQueue(work) == TRUE) {
+            // (on screen for a second, or until A or B)
+            work->report->timer = 150 - 60;
+            *state = REPORT_STATE_WAIT_KEY_OR_TIMER;
+        }
+        break;
+#endif
     case REPORT_STATE_WAIT_PLAYER:
         if (Report_IsPlayerSeqDone(work) == TRUE) {
             *state = REPORT_STATE_SAVE;

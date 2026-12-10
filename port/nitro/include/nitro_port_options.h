@@ -27,6 +27,9 @@ enum {
     NITRO_OPT_CHEAT_TRADE_EVOLUTION, /* 0 off, 1 on: the trade evolutions happen on a level-up instead */
     NITRO_OPT_UNLOCK_EXTRAS,     /* 1 on, 0 off: the Memory Link's memories and the Challenge Mode key without the other games */
     NITRO_OPT_SCREEN_800PX,      /* 1 on, 0 off: the upper screen at 800 x 240 while the 3D slider is down */
+    NITRO_OPT_CHEAT_QUICK_SAVE,  /* 0 off, 1 on: the save's animation skipped, straight to "saved" */
+    NITRO_OPT_CHEAT_INVERT_SEASONS, /* 0 off, 1 on: the season opposite the date's (spring <-> autumn, summer <-> winter) */
+    NITRO_OPT_FOLLOWER,          /* 1 on, 0 off: the party's first healthy Pokemon walks behind the player */
     NITRO_OPT_COUNT
 };
 

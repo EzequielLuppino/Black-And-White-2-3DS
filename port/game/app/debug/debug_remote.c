@@ -10,6 +10,8 @@
  *                   S(tart) C(select) L R U D < >, e.g. "press AS 10"
  *   tap X Y [N]     touch the DS screen at (X, Y) for N frames (default 6)
  *   wait N          do nothing for N frames
+ *   warp ZONE       fly to zone ZONE's landing place (generated/zones.txt's
+ *                   line number - 2), the next idle field frame
  *   snapshot        write snapshot.bin and the screen BMPs
  *   snapshot NAME   the screen BMPs only, as snap-NAME-top/bottom.bmp
  *   layers          the picture's parts as BMPs: the 2D drawer's picture,
@@ -308,6 +310,11 @@ static void run_now(const char *line)
 
         NitroPort_PicaSetPresentPollOn(atoi(line + 9));
         NitroPort_Log("[debug] ab %s", line);
+    } else if (strncmp(line, "warp ", 5) == 0) {
+        /* (warp ZONE: flown to the zone's landing place, the next idle field frame) */
+        extern void PortDebug_RequestWarp(int zoneId);
+
+        PortDebug_RequestWarp(atoi(line + 5));
     } else if (strncmp(line, "wide800 ", 8) == 0) {
         extern void NitroPort_PicaSetWide800(int on);
 

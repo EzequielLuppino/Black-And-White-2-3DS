@@ -408,6 +408,10 @@ static GameEvent *FieldEventProvider_Grid_CheckForEvent(GameSystem *gsys, Field 
         if (event != NULL) {
             return event;
         }
+        event = PortDebug_WarpEvent(gsys, field);
+        if (event != NULL) {
+            return event;
+        }
     }
 #endif
     if (GFL_WipeIsFinished()) {
@@ -648,6 +652,10 @@ static GameEvent *FieldEventProvider_NoGrid_CheckForEvent(GameSystem *gsys, Fiel
 #ifdef SDK_PORT_3DS
     if (GFL_WipeIsFinished() && wk.idle) {
         event = PortQuickMenu_Restore(gsys, field);
+        if (event != NULL) {
+            return event;
+        }
+        event = PortDebug_WarpEvent(gsys, field);
         if (event != NULL) {
             return event;
         }
