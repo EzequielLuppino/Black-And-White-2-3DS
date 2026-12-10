@@ -25,6 +25,9 @@
 #include "save/save_control.h"
 #include "save/trainer_card.h"
 #include "system/game_data.h"
+#ifdef SDK_PORT_3DS
+#include "port_cheats.h"
+#endif
 
 // The phenomena that the zone's encounter tables allow: of land, with shaking grass, and of water, with rare surfing
 // or fishing
@@ -208,6 +211,12 @@ void UpdatePhenomenon(EncountSystem *system) {
     if (kindMask == 0) {
         return;
     }
+#ifdef SDK_PORT_3DS
+    // The port's cheat: no wild Pokemon, so no shaking grass, dust clouds or rippling water either
+    if (PortCheats_NoEncounters()) {
+        return;
+    }
+#endif
     if (encountState->rareSpot.active) {
         return;
     }

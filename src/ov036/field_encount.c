@@ -123,8 +123,9 @@ GameEvent *EventWildBattleCall_CreateRandom(EncountSystem *system, u32 mode) {
         return NULL;
     }
 #ifdef SDK_PORT_3DS
-    // The port's cheat: no wild Pokemon on the way (Sweet Scent and the shaking grass still bring them)
-    if (!forced && PortCheats_NoEncounters()) {
+    // The port's cheat: no wild Pokemon on the way, nor from a shaking spot made before it was on (Sweet Scent
+    // still brings them)
+    if (mode != ENCOUNT_MODE_SWEET_SCENT && PortCheats_NoEncounters()) {
         return NULL;
     }
 #endif
