@@ -1424,174 +1424,6 @@ static volatile unsigned sHelperPartial;
 
 extern unsigned NitroPort_Render2DPartial[2];
 
-/* Whether engine B's picture may be drawn again this frame, when the game's
- * thread draws it (no helper on core 1): every frame on a New 3DS; as an
- * Old 3DS every 6th (PORT_SUB2D_EVERY=N), where a lower screen drawn again
- * took 75 ms, 15 ms a frame in the field with the C-Gear changing 5 to 24
- * times a second (2026-12-09); every 6th: walking in the field smoother,
- * the 2D 9.3 to 7.6 ms a frame. A change waits for the next one due. */
-static int O3dsMode(void);
-static int SubRedrawDue(void)
-{
-    static int sEvery = -1;
-    static unsigned sCount;
-
-    if (sEvery < 0) {
-        const char *v = getenv("PORT_SUB2D_EVERY");
-
-        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 6 : 1;
-        if (sEvery > 1) {
-            NitroPort_Log("[display] engine B drawn again every %d frames at most", sEvery);
-        }
-    }
-    return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
-}
-
-/* Whether engine A's picture may be checked and drawn again this frame:
- * every frame on a New 3DS; as an Old 3DS every 2nd (PORT_MAIN2D_EVERY=N),
- * where in a battle its checks took 5.5 ms a frame and its drawings 7.3
- * (the HP boxes and text changing all the time), 2026-12-10. The 3D isn't
- * held back by it, only the 2D around it. */
-/* (a New 3DS: every frame, but the one after a drawing that took over
- * 6 ms, MainRedrawNote: in a battle's busy moments engine A's drawings took
- * 8 to 18 ms of the display thread's 16.7, the frame late, 2026-12-10; the
- * next is left out then, never two in a row. PORT_MAIN2D_ADAPT=0: off) */
-static int sMainSkipNext;
-static void MainRedrawNote(u64 t0, int drew)
-{
-    static int sAdapt = -1;
-
-    if (sAdapt < 0) {
-        const char *v = getenv("PORT_MAIN2D_ADAPT");
-
-        sAdapt = v == NULL || atoi(v) != 0;
-    }
-    if (sAdapt && drew && svcGetSystemTick() - t0 > (u64)SYSCLOCK_ARM11 * 6u / 1000u) {
-        sMainSkipNext = 1;
-    }
-}
-static int MainRedrawDue(void)
-{
-    static int sEvery = -1;
-    static unsigned sCount;
-
-    if (sEvery < 0) {
-        const char *v = getenv("PORT_MAIN2D_EVERY");
-
-        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 2 : 1;
-        if (sEvery > 1) {
-            NitroPort_Log("[display] engine A checked and drawn again every %d frames at most", sEvery);
-        }
-    }
-    if (sEvery <= 1) {
-        if (sMainSkipNext) {
-            sMainSkipNext = 0;
-            return 0;
-        }
-        return 1;
-    }
-    return sCount++ % (unsigned)sEvery == 0;
-}
-
-/* Engine B drawn on core 1 in the background, when the display thread
- * isn't there (an Old 3DS): the game's thread takes engine B's state
- * (NitroPort_Render2DTakeState) and posts it, and goes on; this thread
- * draws and composes it into sSubAsyncPix, and a later frame of the game's
- * takes that picture. The game's thread never waits for it: drawn there,
- * a lower screen took 19 ms of the frame it was drawn in, one frame in 6
- * as long again as the others, 2026-12-09. PORT_SUB_ASYNC=0, debug builds:
- * on the game's thread. */
-/* (defined below) */
-static u32 sBottomSerial;
-static int Core1Allowed(void);
-enum { SUBASYNC_IDLE, SUBASYNC_POSTED, SUBASYNC_DONE };
-static Thread sSubAsync;
-static LightEvent sSubAsyncGo;
-static volatile int sSubAsyncState;
-static uint16_t sSubAsyncPix[SCREEN_W * SCREEN_H] __attribute__((aligned(8)));
-static unsigned sSubAsyncDrawn, sSubAsyncTaken;
-
-static void SubAsyncMain(void *arg)
-{
-    (void)arg;
-    NitroPort_CrashHandlerHere();
-    for (;;) {
-        NITRO_WHERE(5, "lower screen (core 1): waits");
-        LightEvent_Wait(&sSubAsyncGo);
-        if (__atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE) != SUBASYNC_POSTED) {
-            continue;
-        }
-        NITRO_WHERE(5, "lower screen (core 1): draws");
-#if PORT_DEBUG
-        {
-            u64 t = svcGetSystemTick();
-
-            if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
-                sSubAsyncDrawn++;
-            }
-            sProbeSum[7] += svcGetSystemTick() - t;
-            sProbeName[7] = "2dB(core1)";
-        }
-#else
-        if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
-            sSubAsyncDrawn++;
-        }
-#endif
-        NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sSubAsyncPix);
-        __atomic_store_n(&sSubAsyncState, SUBASYNC_DONE, __ATOMIC_RELEASE);
-    }
-}
-
-/* (the game's thread, in the display's frame) The picture drawn since the
- * last call taken into sPixels[1], and the next drawing posted when one is
- * due. 1 when the background drawing is on (nothing else to do for engine
- * B), 0 when it isn't. */
-static int SubAsyncFrame(void)
-{
-    int state;
-
-    if (sSubAsync == NULL) {
-        return 0;
-    }
-    state = __atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE);
-    if (state == SUBASYNC_DONE) {
-        memcpy(sPixels[1], sSubAsyncPix, sizeof(sPixels[1]));
-        memcpy(sPixelsRight[1], sSubAsyncPix, sizeof(sPixelsRight[1]));
-        sBottomSerial++;
-        sSubAsyncTaken++;
-        state = SUBASYNC_IDLE;
-        __atomic_store_n(&sSubAsyncState, state, __ATOMIC_RELEASE);
-    }
-    if (state == SUBASYNC_IDLE && SubRedrawDue()) {
-        NitroPort_Render2DTakeState(1);
-        __atomic_store_n(&sSubAsyncState, SUBASYNC_POSTED, __ATOMIC_RELEASE);
-        LightEvent_Signal(&sSubAsyncGo);
-    }
-    return 1;
-}
-
-static void SubAsyncStart(s32 priority)
-{
-#if PORT_DEBUG
-    if (getenv("PORT_SUB_ASYNC") != NULL && atoi(getenv("PORT_SUB_ASYNC")) == 0) {
-        return;
-    }
-#endif
-    if (!O3dsMode() || !Core1Allowed()) {
-        return;
-    }
-    LightEvent_Init(&sSubAsyncGo, RESET_ONESHOT);
-    sSplit[1].snapshot = 1;
-    /* (below the sound and the geometry's second stage there) */
-    sSubAsync = threadCreate(SubAsyncMain, NULL, 64 * 1024, priority + 2, 1, false);
-    if (sSubAsync == NULL) {
-        sSplit[1].snapshot = 0;
-        NitroPort_Log("[display] couldn't start engine B's thread on core 1; it's drawn on the game's");
-        return;
-    }
-    NitroPort_Log("[display] engine B drawn on core 1 in the background");
-}
-
 static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 t4, u64 t5)
 {
     u64 build, wait, publish, worker;
@@ -1925,6 +1757,174 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
     }
 }
 #endif
+
+/* Whether engine B's picture may be drawn again this frame, when the game's
+ * thread draws it (no helper on core 1): every frame on a New 3DS; as an
+ * Old 3DS every 6th (PORT_SUB2D_EVERY=N), where a lower screen drawn again
+ * took 75 ms, 15 ms a frame in the field with the C-Gear changing 5 to 24
+ * times a second (2026-12-09); every 6th: walking in the field smoother,
+ * the 2D 9.3 to 7.6 ms a frame. A change waits for the next one due. */
+static int O3dsMode(void);
+static int SubRedrawDue(void)
+{
+    static int sEvery = -1;
+    static unsigned sCount;
+
+    if (sEvery < 0) {
+        const char *v = getenv("PORT_SUB2D_EVERY");
+
+        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 6 : 1;
+        if (sEvery > 1) {
+            NitroPort_Log("[display] engine B drawn again every %d frames at most", sEvery);
+        }
+    }
+    return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
+}
+
+/* Whether engine A's picture may be checked and drawn again this frame:
+ * every frame on a New 3DS; as an Old 3DS every 2nd (PORT_MAIN2D_EVERY=N),
+ * where in a battle its checks took 5.5 ms a frame and its drawings 7.3
+ * (the HP boxes and text changing all the time), 2026-12-10. The 3D isn't
+ * held back by it, only the 2D around it. */
+/* (a New 3DS: every frame, but the one after a drawing that took over
+ * 6 ms, MainRedrawNote: in a battle's busy moments engine A's drawings took
+ * 8 to 18 ms of the display thread's 16.7, the frame late, 2026-12-10; the
+ * next is left out then, never two in a row. PORT_MAIN2D_ADAPT=0: off) */
+static int sMainSkipNext;
+static void MainRedrawNote(u64 t0, int drew)
+{
+    static int sAdapt = -1;
+
+    if (sAdapt < 0) {
+        const char *v = getenv("PORT_MAIN2D_ADAPT");
+
+        sAdapt = v == NULL || atoi(v) != 0;
+    }
+    if (sAdapt && drew && svcGetSystemTick() - t0 > (u64)SYSCLOCK_ARM11 * 6u / 1000u) {
+        sMainSkipNext = 1;
+    }
+}
+static int MainRedrawDue(void)
+{
+    static int sEvery = -1;
+    static unsigned sCount;
+
+    if (sEvery < 0) {
+        const char *v = getenv("PORT_MAIN2D_EVERY");
+
+        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 2 : 1;
+        if (sEvery > 1) {
+            NitroPort_Log("[display] engine A checked and drawn again every %d frames at most", sEvery);
+        }
+    }
+    if (sEvery <= 1) {
+        if (sMainSkipNext) {
+            sMainSkipNext = 0;
+            return 0;
+        }
+        return 1;
+    }
+    return sCount++ % (unsigned)sEvery == 0;
+}
+
+/* Engine B drawn on core 1 in the background, when the display thread
+ * isn't there (an Old 3DS): the game's thread takes engine B's state
+ * (NitroPort_Render2DTakeState) and posts it, and goes on; this thread
+ * draws and composes it into sSubAsyncPix, and a later frame of the game's
+ * takes that picture. The game's thread never waits for it: drawn there,
+ * a lower screen took 19 ms of the frame it was drawn in, one frame in 6
+ * as long again as the others, 2026-12-09. PORT_SUB_ASYNC=0, debug builds:
+ * on the game's thread. */
+/* (defined below) */
+static u32 sBottomSerial;
+static int Core1Allowed(void);
+enum { SUBASYNC_IDLE, SUBASYNC_POSTED, SUBASYNC_DONE };
+static Thread sSubAsync;
+static LightEvent sSubAsyncGo;
+static volatile int sSubAsyncState;
+static uint16_t sSubAsyncPix[SCREEN_W * SCREEN_H] __attribute__((aligned(8)));
+static unsigned sSubAsyncDrawn, sSubAsyncTaken;
+
+static void SubAsyncMain(void *arg)
+{
+    (void)arg;
+    NitroPort_CrashHandlerHere();
+    for (;;) {
+        NITRO_WHERE(5, "lower screen (core 1): waits");
+        LightEvent_Wait(&sSubAsyncGo);
+        if (__atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE) != SUBASYNC_POSTED) {
+            continue;
+        }
+        NITRO_WHERE(5, "lower screen (core 1): draws");
+#if PORT_DEBUG
+        {
+            u64 t = svcGetSystemTick();
+
+            if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
+                sSubAsyncDrawn++;
+            }
+            sProbeSum[7] += svcGetSystemTick() - t;
+            sProbeName[7] = "2dB(core1)";
+        }
+#else
+        if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
+            sSubAsyncDrawn++;
+        }
+#endif
+        NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sSubAsyncPix);
+        __atomic_store_n(&sSubAsyncState, SUBASYNC_DONE, __ATOMIC_RELEASE);
+    }
+}
+
+/* (the game's thread, in the display's frame) The picture drawn since the
+ * last call taken into sPixels[1], and the next drawing posted when one is
+ * due. 1 when the background drawing is on (nothing else to do for engine
+ * B), 0 when it isn't. */
+static int SubAsyncFrame(void)
+{
+    int state;
+
+    if (sSubAsync == NULL) {
+        return 0;
+    }
+    state = __atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE);
+    if (state == SUBASYNC_DONE) {
+        memcpy(sPixels[1], sSubAsyncPix, sizeof(sPixels[1]));
+        memcpy(sPixelsRight[1], sSubAsyncPix, sizeof(sPixelsRight[1]));
+        sBottomSerial++;
+        sSubAsyncTaken++;
+        state = SUBASYNC_IDLE;
+        __atomic_store_n(&sSubAsyncState, state, __ATOMIC_RELEASE);
+    }
+    if (state == SUBASYNC_IDLE && SubRedrawDue()) {
+        NitroPort_Render2DTakeState(1);
+        __atomic_store_n(&sSubAsyncState, SUBASYNC_POSTED, __ATOMIC_RELEASE);
+        LightEvent_Signal(&sSubAsyncGo);
+    }
+    return 1;
+}
+
+static void SubAsyncStart(s32 priority)
+{
+#if PORT_DEBUG
+    if (getenv("PORT_SUB_ASYNC") != NULL && atoi(getenv("PORT_SUB_ASYNC")) == 0) {
+        return;
+    }
+#endif
+    if (!O3dsMode() || !Core1Allowed()) {
+        return;
+    }
+    LightEvent_Init(&sSubAsyncGo, RESET_ONESHOT);
+    sSplit[1].snapshot = 1;
+    /* (below the sound and the geometry's second stage there) */
+    sSubAsync = threadCreate(SubAsyncMain, NULL, 64 * 1024, priority + 2, 1, false);
+    if (sSubAsync == NULL) {
+        sSplit[1].snapshot = 0;
+        NitroPort_Log("[display] couldn't start engine B's thread on core 1; it's drawn on the game's");
+        return;
+    }
+    NitroPort_Log("[display] engine B drawn on core 1 in the background");
+}
 
 /* The display thread's helper on core 1 (StartDisplayThread): engine B's
  * 2D, drawn while the display thread draws engine A's. */
@@ -5453,7 +5453,9 @@ static void GxThreadMain(void *arg)
 {
     (void)arg;
     NitroPort_CrashHandlerHere();
+#if PORT_DEBUG
     sProfGeoTls = ProfTls();
+#endif
     NitroPort_Gx3dThreadMain(&sGxRunning);
 }
 
@@ -6216,7 +6218,9 @@ static void GameMain(void *arg)
 
     (void)arg;
     NitroPort_CrashHandlerHere();
+#if PORT_DEBUG
     sProfGameTls = ProfTls();
+#endif
     /* (the stall detector's stack walk needs this thread's bounds too) */
     NitroPort_NoteAdoptedStack(top, top - 2u * 1024u * 1024u);
     NitroPort_Start(PAK_PATH, MANIFEST_PATH, SAVE_PATH);
