@@ -1628,6 +1628,12 @@ typedef struct HelpCtx {
 static HelpCtx sHelpCtx[2];
 static volatile int sHelp1On=1;
 static int sHelp1Tried;   /* ("help1 0/1", a debug command) */
+static int sHelpO3dsPending;   /* (an Old 3DS: the helper on core 1, made at the first scene) */
+/* (its priority there, this thread's: at the lowest a piece it had begun
+ * was held up behind engine B's drawing and the sound, this thread waiting
+ * 134 ms for it each time, 78 times in a run, 2026-12-10; this one is below
+ * the sound and the geometry's second stage, above engine B's drawing) */
+static s32 sHelpO3dsPrio=0x3F;
 void NitroPort_PicaSetHelp1(int on)
 {
     __atomic_store_n(&sHelp1On,on!=0,__ATOMIC_RELAXED);
@@ -1790,7 +1796,16 @@ static void help_init(void)
      * the lowest priority the helper ran so rarely that the builder waited
      * 10 s a minute for its pieces, 8 fps, 2026-12-09) */
     if(NitroPort_O3dsMode()){
-        NitroPort_Log("[pica] the scenes' vertices built on the 3D's drawing thread alone (an Old 3DS)");
+        /* (on core 1 instead, at this thread's priority (sHelpO3dsPrio): a
+         * piece it hasn't started is taken back by this thread; core 1 had room once engine B's drawing and the
+         * sound were lighter, and a battle's builds kept this thread
+         * behind, the game waiting 10 ms a frame, 2026-12-10) */
+        /* (made at the first scene, build_scene: core 1 isn't the
+         * program's yet here, and the thread wasn't made) */
+        svcGetThreadPriority(&prio,CUR_THREAD_HANDLE);
+        sHelpO3dsPrio=prio;
+        sHelpO3dsPending=1;
+        sHelp1Tried=1;
         return;
     }
     svcGetThreadPriority(&prio,CUR_THREAD_HANDLE);
@@ -1819,6 +1834,13 @@ static size_t build_scene(const NitroGx3dScene *scene,NitroGx3dGpuVertex *out,fl
     BuildJob *job=&sJob[k];
     count=NitroPort_Gx3dBuildPlan(scene,NITRO_GX3D_PICA_MAX_VERTICES,batches,max_batches,nbatches,lost,
                                   order[k],scratch,at[k],&n);
+    if(sHelpO3dsPending){
+        sHelpO3dsPending=0;
+        sHelpThread=threadCreate(help_main,&sHelpCtx[0],16*1024,sHelpO3dsPrio,1,true);
+        sHelpOn=sHelpThread!=NULL;
+        NitroPort_Log("[pica] the scenes' vertices built %s (an Old 3DS)",
+                      sHelpOn?"with a helper on core 1":"on the 3D's drawing thread alone: no thread on core 1");
+    }
     if(sHelpOn && !sHelp1Tried){
         /* (made at the first scene: core 1 is the program's only once the
          * display has asked for it, APT_SetAppCpuTimeLimit, after this
