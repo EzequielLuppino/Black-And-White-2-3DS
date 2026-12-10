@@ -1452,6 +1452,24 @@ static int SubRedrawDue(void)
  * where in a battle its checks took 5.5 ms a frame and its drawings 7.3
  * (the HP boxes and text changing all the time), 2026-12-10. The 3D isn't
  * held back by it, only the 2D around it. */
+/* (a New 3DS: every frame, but the one after a drawing that took over
+ * 6 ms, MainRedrawNote: in a battle's busy moments engine A's drawings took
+ * 8 to 18 ms of the display thread's 16.7, the frame late, 2026-12-10; the
+ * next is left out then, never two in a row. PORT_MAIN2D_ADAPT=0: off) */
+static int sMainSkipNext;
+static void MainRedrawNote(u64 t0, int drew)
+{
+    static int sAdapt = -1;
+
+    if (sAdapt < 0) {
+        const char *v = getenv("PORT_MAIN2D_ADAPT");
+
+        sAdapt = v == NULL || atoi(v) != 0;
+    }
+    if (sAdapt && drew && svcGetSystemTick() - t0 > (u64)SYSCLOCK_ARM11 * 6u / 1000u) {
+        sMainSkipNext = 1;
+    }
+}
 static int MainRedrawDue(void)
 {
     static int sEvery = -1;
@@ -1465,7 +1483,14 @@ static int MainRedrawDue(void)
             NitroPort_Log("[display] engine A checked and drawn again every %d frames at most", sEvery);
         }
     }
-    return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
+    if (sEvery <= 1) {
+        if (sMainSkipNext) {
+            sMainSkipNext = 0;
+            return 0;
+        }
+        return 1;
+    }
+    return sCount++ % (unsigned)sEvery == 0;
 }
 
 /* Engine B drawn on core 1 in the background, when the display thread
@@ -1954,15 +1979,24 @@ static u64 sSubWorkTicks;
 static int sSubWorkOnHelper, sSubOnDisplay;
 static unsigned sSubMoves;
 
+/* (the helper's picture, sHelperB565: composed and converted again only
+ * when engine B was drawn, or its master brightness, its 3D bit or which
+ * screen it goes to moved; counted (sHelperB565Serial) for the present's
+ * hash, kept until then. Done every frame before, and hashed, 2026-12-10) */
+static u32 sHelperB565Serial, sHelperB565Done, sHelperB565HashedSerial = 0xFFFFFFFFu, sHelperB565Hash;
+static int sHelperB565Mb = -1, sHelperB565Has3d, sHelperB565AOnTop;
+
 static void SubWork(void)
 {
     u64 subT0 = svcGetSystemTick();
+    int drew;
 
 #if PORT_DEBUG
     {
         u64 t = svcGetSystemTick();
 
         sHelperDrew = NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1]);
+        drew = sHelperDrew;
         sHelperPartial = NitroPort_Render2DPartial[1];
         sHelper2dTicks = svcGetSystemTick() - t;
         sHelperStart = t;
@@ -1970,10 +2004,20 @@ static void SubWork(void)
         sProbeName[7] = "2dB(core1)";
     }
 #else
-    (void)NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1]);
+    drew = NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1]);
 #endif
     if (sHelperCompose && !sHelperBlit) {
         int i;
+
+        if (!drew && sHelperB565Done && sHelperB565Mb == sSplit[1].masterBright &&
+            sHelperB565Has3d == sSplit[1].has3d && sHelperB565AOnTop == sHelperAOnTop) {
+            goto composed;   /* (the same picture as the frame before) */
+        }
+        sHelperB565Done = 1;
+        sHelperB565Mb = sSplit[1].masterBright;
+        sHelperB565Has3d = sSplit[1].has3d;
+        sHelperB565AOnTop = sHelperAOnTop;
+        sHelperB565Serial++;
 
         NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
         if (sHelperAOnTop) {
@@ -1982,6 +2026,7 @@ static void SubWork(void)
             }
         }
     }
+composed:
     if (sHelperBlit) {
         NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
         if (!sHelperAOnTop) {
@@ -2802,12 +2847,19 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
 
         if (bottom565 == NULL && bottom == sPixels[1] && sSubThread == NULL && sBottomHashedSerial == sBottomSerial) {
             t = sBottomHash;   /* (not composed again since it was hashed) */
+        } else if (bottom565 != NULL && bottom565 == sHelperB565 && sHelperB565Done &&
+                   sHelperB565HashedSerial == sHelperB565Serial) {
+            t = sHelperB565Hash;   /* (the helper's, not made again since) */
         } else {
             t = PresentHashWords(bottom565 != NULL ? (const void *)bottom565 : (const void *)bottom, 256 * 192 / 2,
                                  bottom565 != NULL ? 0x2545F491u : 0x811C9DC5u);
             sBottomHashedSerial = bottom565 == NULL && bottom == sPixels[1] && sSubThread == NULL ? sBottomSerial
                                                                                                    : 0xFFFFFFFFu;
             sBottomHash = t;
+            if (bottom565 != NULL && bottom565 == sHelperB565 && sHelperB565Done) {
+                sHelperB565HashedSerial = sHelperB565Serial;
+                sHelperB565Hash = t;
+            }
         }
 
         if (sSlotTag[slot][TAG_BOTTOM] != t) {
@@ -3445,7 +3497,11 @@ static void DisplayFrame(u64 perfT0)
              * clip a BG's map goes on, wrapping, and a shop's prices or a
              * text box's right end showed on the left) */
             memset(sSplit[0].clip, 2, sizeof(sSplit[0].clip));   /* (2: the BGs in front of the 3D) */
-            if (MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0])) {
+            u64 mainT0 = svcGetSystemTick();
+            int mainDrew = MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0]);
+
+            MainRedrawNote(mainT0, mainDrew);
+            if (mainDrew) {
                 int y;
 
                 sOverSerial++;
@@ -3462,7 +3518,11 @@ static void DisplayFrame(u64 perfT0)
             sSplit[0].over = sOver[0];
             sSplit[0].overAlpha = sOverAlpha[0];
         } else {
-            if (MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0])) {
+            u64 mainT0 = svcGetSystemTick();
+            int mainDrew = MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0]);
+
+            MainRedrawNote(mainT0, mainDrew);
+            if (mainDrew) {
                 sOverSerial++;
             }
         }
@@ -3755,6 +3815,9 @@ static void DisplayFrame(u64 perfT0)
         PROBE_END(4, sSubThread != NULL ? "2dBwait" : "2dB");
 #endif
         if (sSubThread == NULL || !(sHelperBlit || sHelperCompose)) {
+            /* (composed here this frame: the helper's picture is made
+             * again the next time it composes) */
+            sHelperB565Done = 0;
             if (sSubAsync != NULL) {
                 /* (composed on core 1: SubAsyncFrame took it) */
             } else if (sSubThread != NULL || sSubComposedSerial != sSubSerial + 1u ||
