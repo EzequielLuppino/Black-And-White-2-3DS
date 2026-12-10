@@ -52,6 +52,14 @@ BOOL PortCheats_QuickStart(void);
  * player to the zone's landing place, as Fly does; never set in a release
  * build) */
 void PortDebug_RequestWarp(int zoneId);
+/* The following Pokemon (settings.txt's follower): the party's first
+ * healthy Pokemon, as its walking field model (ARCID_TPOKE), an actor of
+ * its own (PORT_FOLLOWER_UID, never saved) with the game's follow-the-
+ * player move code. Each field frame: made behind the player, hidden in
+ * events, taken away where it would be in the way (surfing, cycling, a
+ * story companion walking with the player, the rail maps). */
+#define PORT_FOLLOWER_UID 0xf0
+void PortFollower_Frame(Field *field);
 GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field);
 
 /* The quick field menu: whether it's on, and X pressed in the field with no

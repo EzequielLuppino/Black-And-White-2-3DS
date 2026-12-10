@@ -29,7 +29,12 @@ void ActorSave_Save(MMSys *system, FieldActorSave *save) {
 
     ActorSave_Init(save);
     while (ActorSave_IterateSaveActor(system, &actor, &index) == TRUE) {
-        if (!(actor->movementFlags & 0x100000)) {
+        if (!(actor->movementFlags & 0x100000)
+#ifdef SDK_PORT_3DS
+            // (the port's following Pokémon, PORT_FOLLOWER_UID: never in the save, which a DS may load)
+            && actor->uid != 0xf0
+#endif
+        ) {
             ActorSave_SaveActor(actor, entry);
             entry++;
         }

@@ -40,6 +40,11 @@
 #include "nitro/gx.h"
 #include "field/event_mapchange.h"
 #include "field/zone.h"
+#include "field/field_player.h"
+#include "field/pair_sys.h"
+#include "field/player_state.h"
+#include "system/tpoke_data.h"
+#include "constants/pokemon.h"
 
 extern void NitroPort_Log(const char *fmt, ...);
 /* (the FPS counter's: port/game/app/port_osd.c; -1 hides it) */
@@ -631,4 +636,109 @@ GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field)
     NitroPort_Log("[debug] warp to zone %d (its landing place, as Fly)", zone);
     LoadZoneSpawnInfoCheckRail(&spawn, (u16)zone);
     return EventMapChange_CreateForFly(gsys, field, (u32)zone, &spawn, 1);
+}
+
+
+/* ------------------------------------------------- the following Pokemon */
+
+/* The lead's walking model, kept until the lead changes (species, sex,
+ * form): 0 none (no healthy Pokemon, or one without a walking model). */
+static u16 sFollowerKey[3] = { 0xffff, 0xffff, 0xffff };
+static u16 sFollowerObj;
+/* Hidden by the port (made, or in an event): shown once it stands next to
+ * the player, not on the player's tile. */
+static int sFollowerHeld;
+
+static u16 FollowerObjCode(Field *field, GameData *gameData)
+{
+    PokeParty *party = GameData_GetParty(gameData);
+    int i, count = PokeParty_GetPkmCount(party);
+
+    for (i = 0; i < count; i++) {
+        PartyPkm *pkm = PokeParty_GetPkm(party, i);
+        u16 species, form, sex;
+
+        if (PokeParty_GetParam(pkm, PKM_PARAM_IS_EGG, NULL) || PokeParty_GetParam(pkm, PKM_PARAM_HP, NULL) == 0) {
+            continue;
+        }
+        species = (u16)PokeParty_GetParam(pkm, PKM_PARAM_SPECIES, NULL);
+        form = (u16)PokeParty_GetParam(pkm, PKM_PARAM_FORM, NULL);
+        sex = PokeParty_GetSex(pkm);
+        if (species != sFollowerKey[0] || sex != sFollowerKey[1] || form != sFollowerKey[2]) {
+            TPokeData *tpoke = LoadTPokeData(Field_GetHeapID(field));
+            int index = GetFieldPokemonActorLUTIndex_(tpoke, species, sex, form);
+
+            sFollowerObj = index == TPOKE_INDEX_NONE ? 0 : GetPokemonFieldOBJCODE(tpoke, species, sex, form);
+            FreeTPokeData(tpoke);
+            sFollowerKey[0] = species;
+            sFollowerKey[1] = sex;
+            sFollowerKey[2] = form;
+            NitroPort_Log("[follower] species %u (sex %u, form %u): model 0x%x", species, sex, form, sFollowerObj);
+        }
+        return sFollowerObj;
+    }
+    return 0;
+}
+
+void PortFollower_Frame(Field *field)
+{
+    GameSystem *gsys = Field_GetGameSystem(field);
+    GameData *gameData = GSYS_GetGameData(gsys);
+    MMSys *mmSys = GameData_GetMMSys(gameData);
+    FieldActor *player = FindPlayerFieldActor(mmSys);
+    FieldActor *actor = FindFieldActor(mmSys, PORT_FOLLOWER_UID);
+    FieldPlayer *fieldPlayer = Field_GetPlayer(field);
+    u16 obj = 0;
+    int dx, dz;
+
+    if (player != NULL && fieldPlayer != NULL && NitroPort_Option(NITRO_OPT_FOLLOWER) &&
+        !GameData_CheckPairFlag(gameData) && FieldPlayer_GetExState(fieldPlayer) == FLD_PLAYER_EXSTATE_NONE &&
+        !CheckActorFlag(player, ACTOR_FLAG_RAIL)) {
+        obj = FollowerObjCode(field, gameData);
+    }
+    if (obj == 0) {
+        if (actor != NULL) {
+            DeleteActor(actor);
+        }
+        return;
+    }
+    if (actor == NULL) {
+        actor = CreateNewActorByParam(mmSys, GetGPosX(player), GetGPosZ(player), GetActorFaceDir(player),
+                                      PORT_FOLLOWER_UID, obj, MOVE_CODE_FOLLOW_PLAYER, GetActorZoneID(player));
+        if (actor == NULL) {
+            return;
+        }
+        SetActorHidden(actor, TRUE);
+        SetActorFlag256(actor, TRUE);
+        sFollowerHeld = 1;
+    } else if (FldAct_GetObjCode(actor) != obj) {
+        FldAct_SwapObjCode(actor, obj);
+    }
+    if (GSYS_GetEventRunningFlag(gsys)) {
+        /* (scenes, doors, menus: out of the way until it's over) */
+        if (!IsActorHidden(actor)) {
+            SetActorHidden(actor, TRUE);
+            SetActorFlag256(actor, TRUE);
+        }
+        sFollowerHeld = 1;
+        return;
+    }
+    if (!sFollowerHeld) {
+        return;
+    }
+    dx = GetGPosX(actor) - GetGPosX(player);
+    dz = GetGPosZ(actor) - GetGPosZ(player);
+    if (dx < 0) dx = -dx;
+    if (dz < 0) dz = -dz;
+    if (dx + dz == 1) {
+        SetActorHidden(actor, FALSE);
+        SetActorFlag256(actor, FALSE);
+        sFollowerHeld = 0;
+    } else if (dx + dz > 1) {
+        /* (left behind by the event: onto the player's tile, hidden, out from behind it at the next step) */
+        GridPos pos;
+
+        GetActorInitGPos(player, &pos);
+        SetActorGPos(actor, pos.x, pos.y, pos.z, GetActorFaceDir(player));
+    }
 }

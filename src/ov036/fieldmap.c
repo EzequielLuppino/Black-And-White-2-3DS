@@ -513,6 +513,14 @@ u32 FieldRoutine_Run(GameSystem *gsys, Field *field) {
         UnionMain_Update(GSYS_GetGameCommSystem(gsys), field);
     }
     FieldSubscreen_Update(field->subscreen);
+#ifdef SDK_PORT_3DS
+    {
+        // (the port's following Pokémon: made, hidden or taken away before the actors move, port_cheats.c)
+        extern void PortFollower_Frame(Field *field);
+
+        PortFollower_Frame(field);
+    }
+#endif
     if (field->actorSystem != NULL) {
         MI_SetMainMemoryPriority(MI_PROCESSOR_ARM9);
         FldActSys_Update(field->actorSystem);
