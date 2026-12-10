@@ -685,6 +685,8 @@ static u64 sPerfGameSum, sPerfGameMax;
 static u64 sPerf2dSum, sPerf2dMax;
 static u64 sPerf2dDrawSum, sPerf2dDrawMax;
 static u64 sPerf2dObjSum, sPerf2dObjMax;
+/* (each engine's change checks and drawings, for the [2dsplit] line) */
+static u64 sPerf2dCheckE[2], sPerf2dDrawE[2];
 static u64 sPerfConvSum, sPerfConvMax;
 static u64 sPerfComposeTopSum, sPerfComposeTopMax;
 static u64 sPerfComposeBotSum, sPerfComposeBotMax;
@@ -1460,7 +1462,8 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
             u64 d;
 
             NitroPort_Render2DTimes(e, &check, &draw, &spr);
-            /* (check: the change detection, not logged on its own now) */
+            sPerf2dCheckE[e] += check;
+            sPerf2dDrawE[e] += draw;
             d = draw;
             sPerf2dDrawSum += d;
             if (d > sPerf2dDrawMax) {
@@ -1571,6 +1574,14 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         sPerfGameSum = sPerfGameMax = 0;
         sPerfSceneSum = sPerfSceneMax = 0;
         sPerf2dSum = sPerf2dMax = 0;
+        /* (whole microseconds: doubles here came out garbled) */
+        NitroPort_Log("[2dsplit] us a frame: A checks %lu draws %lu, B checks %lu draws %lu",
+                      (unsigned long)(sPerf2dCheckE[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                      (unsigned long)(sPerf2dDrawE[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                      (unsigned long)(sPerf2dCheckE[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                      (unsigned long)(sPerf2dDrawE[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
+        memset(sPerf2dCheckE, 0, sizeof(sPerf2dCheckE));
+        memset(sPerf2dDrawE, 0, sizeof(sPerf2dDrawE));
         sPerf2dDrawSum = sPerf2dDrawMax = 0;
         sPerf2dObjSum = sPerf2dObjMax = 0;
         sPerfPreSum[0] = sPerfPreMax[0] = 0;
