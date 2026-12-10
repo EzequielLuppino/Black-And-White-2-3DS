@@ -1247,6 +1247,28 @@ static volatile unsigned sHelperPartial;
 
 extern unsigned NitroPort_Render2DPartial[2];
 
+/* Whether engine B's picture may be drawn again this frame, when the game's
+ * thread draws it (no helper on core 1): every frame on a New 3DS; as an
+ * Old 3DS every 4th (PORT_SUB2D_EVERY=N), where a lower screen drawn again
+ * took 75 ms, 15 ms a frame in the field with the C-Gear changing 5 to 24
+ * times a second (2026-12-09). A change waits for the next one due. */
+static int O3dsMode(void);
+static int SubRedrawDue(void)
+{
+    static int sEvery = -1;
+    static unsigned sCount;
+
+    if (sEvery < 0) {
+        const char *v = getenv("PORT_SUB2D_EVERY");
+
+        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 4 : 1;
+        if (sEvery > 1) {
+            NitroPort_Log("[display] engine B drawn again every %d frames at most", sEvery);
+        }
+    }
+    return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
+}
+
 static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 t4, u64 t5)
 {
     u64 build, wait, publish, worker;
@@ -3141,7 +3163,7 @@ static void DisplayFrame(u64 perfT0)
 #if PORT_DEBUG
         PROBE_END(3, "2dA");
 #endif
-        if (sSubThread == NULL) {
+        if (sSubThread == NULL && SubRedrawDue()) {
             (void)NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1]);
         }
     }
