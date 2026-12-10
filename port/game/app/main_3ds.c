@@ -1447,6 +1447,27 @@ static int SubRedrawDue(void)
     return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
 }
 
+/* Whether engine A's picture may be checked and drawn again this frame:
+ * every frame on a New 3DS; as an Old 3DS every 2nd (PORT_MAIN2D_EVERY=N),
+ * where in a battle its checks took 5.5 ms a frame and its drawings 7.3
+ * (the HP boxes and text changing all the time), 2026-12-10. The 3D isn't
+ * held back by it, only the 2D around it. */
+static int MainRedrawDue(void)
+{
+    static int sEvery = -1;
+    static unsigned sCount;
+
+    if (sEvery < 0) {
+        const char *v = getenv("PORT_MAIN2D_EVERY");
+
+        sEvery = v != NULL && atoi(v) >= 1 ? atoi(v) : O3dsMode() ? 2 : 1;
+        if (sEvery > 1) {
+            NitroPort_Log("[display] engine A checked and drawn again every %d frames at most", sEvery);
+        }
+    }
+    return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
+}
+
 /* Engine B drawn on core 1 in the background, when the display thread
  * isn't there (an Old 3DS): the game's thread takes engine B's state
  * (NitroPort_Render2DTakeState) and posts it, and goes on; this thread
@@ -3424,7 +3445,7 @@ static void DisplayFrame(u64 perfT0)
              * clip a BG's map goes on, wrapping, and a shop's prices or a
              * text box's right end showed on the left) */
             memset(sSplit[0].clip, 2, sizeof(sSplit[0].clip));   /* (2: the BGs in front of the 3D) */
-            if (NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0])) {
+            if (MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0])) {
                 int y;
 
                 sOverSerial++;
@@ -3441,7 +3462,7 @@ static void DisplayFrame(u64 perfT0)
             sSplit[0].over = sOver[0];
             sSplit[0].overAlpha = sOverAlpha[0];
         } else {
-            if (NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0])) {
+            if (MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0])) {
                 sOverSerial++;
             }
         }
