@@ -6376,6 +6376,12 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+    /* The game's folder, made if it isn't there: the save, settings, log and
+     * crash report all go in it, and a game started from elsewhere (the 3dsx
+     * not copied into it, or the CIA) found none and showed a white screen,
+     * as players reported on 2026-12-08. */
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(DATA_DIR, 0777);
     NitroPort_CrashHandlerHere();
     /* (the main thread's handle, for the network console's restart
      * watchdog: it raises this thread's priority when the game spins) */
