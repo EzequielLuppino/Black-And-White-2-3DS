@@ -1052,26 +1052,36 @@ the process before editing: melonDS rewrites its config on exit).
 
 ### The HOME Menu version (`.cia`)
 
-`makerom` can wrap the same program as an installable title. The title ID is
+`makerom` wraps the same program as an installable title. The title ID is
 `000400000B2D5000` (unique ID `0xB2D50`, the homebrew range) and the settings
-are in `port/game/cia/pokebw2.rsf`. With `makerom` and `bannertool` on the
-`PATH`:
+are in `port/game/cia/pokebw2.rsf` (the 64 MB memory mode an Old 3DS has; the
+New 3DS's larger mode, 804 MHz and L2 cache as its extension).
+`port/tools/build_cia.sh` makes it from the 3DS build, with `makerom` and
+`bannertool` on the `PATH` (or named by `MAKEROM` and `BANNERTOOL`):
 
 ```sh
-# the icon and banner are the port's own art, made into port/build/cia
-smdhtool --create "Pokemon Black 2" "Native 3DS port" "pokebw2" \
-    port/build/cia/icon.png port/build/cia/banner.smdh
-bannertool makebanner -i port/build/cia/banner.png -a port/build/cia/chime.wav \
-    -o port/build/cia/banner.bnr
-makerom -f cia -o port/build/cia/Black-And-White-2-3DS.cia -target t -exefslogo \
-    -rsf port/game/cia/pokebw2.rsf -elf port/build/3ds/game/pokebw2.elf \
-    -icon port/build/cia/banner.smdh -banner port/build/cia/banner.bnr
-# install it with FBI from sdmc:/cias/Black-And-White-2-3DS.cia
+make -C port TARGET=3ds -j8
+sh port/tools/build_cia.sh            # the flat banner: port/game/cia/banner.png
+sh port/tools/build_cia.sh black2.nds # the animated 3D banner, from your ROM
+# -> port/build/3ds/game/Black-And-White-2-3DS.cia; install it with FBI
 ```
 
+The icon is libctru's default and the banner's sound is silent. The flat
+banner is the project's own art (the vortex and the title,
+`port/tools/banner3d/dev/make_flat_banner.py`). The 3D banner
+([port/tools/banner3d](../port/tools/banner3d/README.md)) is the title
+screen's Kyurem, read from your ROM when the `.cia` is made (Black Kyurem from
+Black 2, White Kyurem from White 2), playing its idle loop on a turntable in
+front of the vortex. `make_banner.py` makes it with Python alone and can also
+put it into an existing `.cia` (the release's), so players don't need a build
+environment: `python3 port/tools/banner3d/make_banner.py your.nds
+Black-And-White-2-3DS.cia`. Its README lists what the HOME Menu needs, each
+learnt from a frozen or crashed HOME Menu on hardware.
+
 The `.cia` contains the port's program (the game's compiled code), not the
-ROM's data: it still reads the private pack from `sdmc:/3ds/Black-And-White-2-3DS`. Like the
-data pack, it is for your own use and is gitignored; do not share it.
+ROM's data: it still reads the private pack from `sdmc:/3ds/Black-And-White-2-3DS`.
+With the 3D banner it also holds the game's Kyurem model, so that one is for
+your own use: do not share it. Like the data pack, `.cia` files are gitignored.
 
 ### The debug harness (`PORT_DEBUG=1`)
 

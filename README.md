@@ -19,7 +19,10 @@ files from your own dump of the cartridge. Never share a ROM or a save.
 1. Download `Black-And-White-2-3DS.3dsx` from the [releases](../../releases) (or build it, below).
 2. Copy it to the SD card as `sdmc:/3ds/Black-And-White-2-3DS/Black-And-White-2-3DS.3dsx`. Or, for an icon on the
    HOME Menu, download `Black-And-White-2-3DS.cia` instead and install it with FBI; it starts from the HOME Menu
-   and uses the same folder.
+   and uses the same folder. On an Old 3DS or 2DS it switches to a lighter mode by itself.
+   Optional, on a PC: `python3 port/tools/banner3d/make_banner.py your.nds Black-And-White-2-3DS.cia` gives that
+   `.cia` an animated 3D HOME Menu banner, the title screen's Kyurem from your ROM, turning (Python 3.10 or later,
+   nothing else; [port/tools/banner3d](port/tools/banner3d/README.md)). That `.cia` is yours alone: don't share it.
 3. Put your `.nds` anywhere on the SD card, under any name.
 4. Start **Black and White 2 3DS** from the Homebrew Launcher. The first time, a file browser opens: pick your
    `.nds` (D-pad and A, or touch it twice). The program checks it once (a few seconds to a minute) and remembers
@@ -101,7 +104,9 @@ The first build compiles the whole game and the SDK libraries (about 1,200 game 
 `PORT_DEBUG=1` builds the debug harness (scripted input, recordings, `env.txt` switches, a much longer log) and
 `PORT_NET=1` adds a network console for testing on a console over Wi-Fi (`port/tools/console.sh`).
 `port/tools/build_cia.sh` then packs the build into a `.cia` (it needs
-[makerom](https://github.com/3DSGuy/Project_CTR) and [bannertool](https://github.com/carstene1ns/3ds-bannertool)).
+[makerom](https://github.com/3DSGuy/Project_CTR) and [bannertool](https://github.com/carstene1ns/3ds-bannertool));
+`port/tools/build_cia.sh ROM.nds` gives it the animated 3D banner made from your ROM
+([port/tools/banner3d](port/tools/banner3d/README.md)).
 
 ## Repository layout
 
