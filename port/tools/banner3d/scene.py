@@ -14,8 +14,9 @@ normals kept, the logo drawn at 1 texel per screen pixel, everything inside
 the band between the HOME Menu's bars (about y 40 to 212 of 240).
 
 Ours, from hardware tests (README.md):
-* The animation is 10 s, the autorotate's one turn: the Kyurem's 320-frame
-  loop (10.7 s at 30 fps) is played in it, and its turntable turns once.
+* The animation is 20 s, two of the autorotate's turns: the Kyurem's
+  320-frame loop (10.7 s at 30 fps) is played twice in it, in 10 s each,
+  and its turntable turns once (one turn per 10 s looked too fast).
 * The Kyurem's textures are packed into one 256 x 256 atlas, so it has one
   material and a mesh per joint group: with one material per texture (10)
   it had 24 meshes and froze the HOME Menu (Platinum's working banner has
@@ -34,7 +35,8 @@ import kyurem_parts, linalg, nitro, pngio
 FPS = 30
 LOOP_FIRST, LOOP_LAST = 2284, 2604        # the Kyurem's idle loop (the same pose at both ends)
 KEY_STEP = 8                              # a keyframe every 8th frame (the CGFX size)
-TOTAL_SECONDS = 10.0                      # one autorotate turn; the loop is played in it
+TOTAL_SECONDS = 20.0                      # two autorotate turns; the Kyurem turns once in it (the user's half speed)
+LOOP_SECONDS = 10.0                       # the idle loop, played twice (to_cgfx.py loops each curve)
 MAX_JOINTS = 7
 TEX_DIV = 2                               # the model's textures at half size (the 512 KB CGFX limit)
 # (members of the title's archive a/1/5/8, ARCID_DEMO3D_RESOURCE: model,
@@ -263,7 +265,7 @@ def build(tag, nsbmd, nsbca, art, out, key_step=KEY_STEP):
             node(center, name=f"{tag}part{gi}", mesh=len(gl["meshes"]) - 1, skin=len(gl["skins"]) - 1)
 
         # the joints' animation over the loop (its keys at their own times; to_cgfx.py loops each curve)
-        t_acc = acc([(k - LOOP_FIRST) * TOTAL_SECONDS / (LOOP_LAST - LOOP_FIRST) for k in keys], "SCALAR")
+        t_acc = acc([(k - LOOP_FIRST) * LOOP_SECONDS / (LOOP_LAST - LOOP_FIRST) for k in keys], "SCALAR")
         for i, jn in enumerate(jnodes):
             trs = [linalg.decompose(fr[i]) for fr in frames]
             first = trs[0]

@@ -77,8 +77,9 @@ Each of these cost a frozen or crashed HOME Menu before it was found (ours, and 
 - **Keep the normals,** though the materials are unlit (a model without them crashed it).
 - **It spins every banner** one turn per 10 seconds (faster when you blow into the microphone). The scene sits
   under an `autorotate` bone that turns the other way at the same rate, so it stays still; Kyurem has its own
-  turntable (a `_spin` bone, one turn per animation), written as one linear curve. The animation is 10 seconds:
-  Kyurem's 320-frame idle loop (frames 2284 to 2604, where its pose comes back exactly) is played in it.
+  turntable (a `_spin` bone, one turn per animation), written as one linear curve. The animation is 20 seconds (two
+  of the HOME Menu's turns; Kyurem turning once per 10 seconds looked too fast): Kyurem's 320-frame idle loop
+  (frames 2284 to 2604, where its pose comes back exactly) is played twice in it, its curves looping every 10 seconds.
 - **pycgfx's frames are 1/60 s.**
 - **Only the band between its bars is drawn** (about y 40 to 212 of the 240-pixel screen).
 - **The title is drawn at 1 texel per screen pixel** (256 px wide at its depth), dithered to the 3DS's RGBA4 colours.
