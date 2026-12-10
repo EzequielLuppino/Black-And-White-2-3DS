@@ -46,6 +46,11 @@
 #include "system/tpoke_data.h"
 #include "constants/pokemon.h"
 #include "constants/arc.h"
+#include "constants/items.h"
+#include "constants/moves.h"
+#include "save/bag.h"
+#include "save/save_control.h"
+#include "save/trainer_card.h"
 #include "gfl/arc.h"
 #include "gfl/heap.h"
 
@@ -627,10 +632,46 @@ void PortDebug_RequestWarp(int zoneId)
     sDebugWarpZone = zoneId;
 }
 
+/* Debug: env.txt's PORT_DEBUG_FIELD_MOVES=1, for testing what the field
+ * does with them: once a run, at the first idle field frame, the Bicycle in
+ * the bag, all eight badges, and Surf, Strength, Waterfall and Dive as the
+ * lead's moves. Only debug builds load env.txt. */
+static void PortDebug_GiveFieldMoves(GameSystem *gsys, Field *field)
+{
+    static int done;
+    extern char *getenv(const char *name);
+    const char *on = getenv("PORT_DEBUG_FIELD_MOVES");
+    GameData *gameData;
+    PokeParty *party;
+    int i;
+
+    if (done || on == NULL || on[0] != '1') {
+        return;
+    }
+    done = 1;
+    gameData = GSYS_GetGameData(gsys);
+    BagSave_AddItem(GameData_GetBag(gameData), ITEM_BICYCLE, 1, Field_GetHeapID(field));
+    for (i = 0; i < 8; i++) {
+        addBadge(getTrainerCardDataBlkAddress(gameData), i);
+    }
+    party = GameData_GetParty(gameData);
+    if (PokeParty_GetPkmCount(party) > 0) {
+        PartyPkm *pkm = PokeParty_GetPkm(party, 0);
+
+        PokeParty_SetMove(pkm, MOVE_SURF, 0);
+        PokeParty_SetMove(pkm, MOVE_STRENGTH, 1);
+        PokeParty_SetMove(pkm, MOVE_WATERFALL, 2);
+        PokeParty_SetMove(pkm, MOVE_DIVE, 3);
+    }
+    NitroPort_Log("[debug] field moves: the Bicycle, 8 badges, Surf/Strength/Waterfall/Dive on the lead");
+}
+
 GameEvent *PortDebug_WarpEvent(GameSystem *gsys, Field *field)
 {
     static ZoneSpawnInfo spawn;
     int zone = sDebugWarpZone;
+
+    PortDebug_GiveFieldMoves(gsys, field);
 
     if (zone < 0) {
         return NULL;
