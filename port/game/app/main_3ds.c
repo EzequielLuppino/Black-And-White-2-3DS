@@ -1272,6 +1272,105 @@ static int SubRedrawDue(void)
     return sEvery <= 1 || sCount++ % (unsigned)sEvery == 0;
 }
 
+/* Engine B drawn on core 1 in the background, when the display thread
+ * isn't there (an Old 3DS): the game's thread takes engine B's state
+ * (NitroPort_Render2DTakeState) and posts it, and goes on; this thread
+ * draws and composes it into sSubAsyncPix, and a later frame of the game's
+ * takes that picture. The game's thread never waits for it: drawn there,
+ * a lower screen took 19 ms of the frame it was drawn in, one frame in 6
+ * as long again as the others, 2026-12-09. PORT_SUB_ASYNC=0, debug builds:
+ * on the game's thread. */
+/* (defined below) */
+static u32 sBottomSerial;
+static int Core1Allowed(void);
+enum { SUBASYNC_IDLE, SUBASYNC_POSTED, SUBASYNC_DONE };
+static Thread sSubAsync;
+static LightEvent sSubAsyncGo;
+static volatile int sSubAsyncState;
+static uint16_t sSubAsyncPix[SCREEN_W * SCREEN_H] __attribute__((aligned(8)));
+static unsigned sSubAsyncDrawn, sSubAsyncTaken;
+
+static void SubAsyncMain(void *arg)
+{
+    (void)arg;
+    NitroPort_CrashHandlerHere();
+    for (;;) {
+        NITRO_WHERE(5, "lower screen (core 1): waits");
+        LightEvent_Wait(&sSubAsyncGo);
+        if (__atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE) != SUBASYNC_POSTED) {
+            continue;
+        }
+        NITRO_WHERE(5, "lower screen (core 1): draws");
+#if PORT_DEBUG
+        {
+            u64 t = svcGetSystemTick();
+
+            if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
+                sSubAsyncDrawn++;
+            }
+            sProbeSum[7] += svcGetSystemTick() - t;
+            sProbeName[7] = "2dB(core1)";
+        }
+#else
+        if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
+            sSubAsyncDrawn++;
+        }
+#endif
+        NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sSubAsyncPix);
+        __atomic_store_n(&sSubAsyncState, SUBASYNC_DONE, __ATOMIC_RELEASE);
+    }
+}
+
+/* (the game's thread, in the display's frame) The picture drawn since the
+ * last call taken into sPixels[1], and the next drawing posted when one is
+ * due. 1 when the background drawing is on (nothing else to do for engine
+ * B), 0 when it isn't. */
+static int SubAsyncFrame(void)
+{
+    int state;
+
+    if (sSubAsync == NULL) {
+        return 0;
+    }
+    state = __atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE);
+    if (state == SUBASYNC_DONE) {
+        memcpy(sPixels[1], sSubAsyncPix, sizeof(sPixels[1]));
+        memcpy(sPixelsRight[1], sSubAsyncPix, sizeof(sPixelsRight[1]));
+        sBottomSerial++;
+        sSubAsyncTaken++;
+        state = SUBASYNC_IDLE;
+        __atomic_store_n(&sSubAsyncState, state, __ATOMIC_RELEASE);
+    }
+    if (state == SUBASYNC_IDLE && SubRedrawDue()) {
+        NitroPort_Render2DTakeState(1);
+        __atomic_store_n(&sSubAsyncState, SUBASYNC_POSTED, __ATOMIC_RELEASE);
+        LightEvent_Signal(&sSubAsyncGo);
+    }
+    return 1;
+}
+
+static void SubAsyncStart(s32 priority)
+{
+#if PORT_DEBUG
+    if (getenv("PORT_SUB_ASYNC") != NULL && atoi(getenv("PORT_SUB_ASYNC")) == 0) {
+        return;
+    }
+#endif
+    if (!O3dsMode() || !Core1Allowed()) {
+        return;
+    }
+    LightEvent_Init(&sSubAsyncGo, RESET_ONESHOT);
+    sSplit[1].snapshot = 1;
+    /* (below the sound and the geometry's second stage there) */
+    sSubAsync = threadCreate(SubAsyncMain, NULL, 64 * 1024, priority + 2, 1, false);
+    if (sSubAsync == NULL) {
+        sSplit[1].snapshot = 0;
+        NitroPort_Log("[display] couldn't start engine B's thread on core 1; it's drawn on the game's");
+        return;
+    }
+    NitroPort_Log("[display] engine B drawn on core 1 in the background");
+}
+
 static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 t4, u64 t5)
 {
     u64 build, wait, publish, worker;
@@ -3210,7 +3309,7 @@ static void DisplayFrame(u64 perfT0)
 #if PORT_DEBUG
         PROBE_END(3, "2dA");
 #endif
-        if (sSubThread == NULL && SubRedrawDue()) {
+        if (sSubThread == NULL && !SubAsyncFrame() && SubRedrawDue()) {
             if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
                 sSubSerial++;
             }
@@ -3460,7 +3559,9 @@ static void DisplayFrame(u64 perfT0)
         PROBE_END(4, sSubThread != NULL ? "2dBwait" : "2dB");
 #endif
         if (sSubThread == NULL || !(sHelperBlit || sHelperCompose)) {
-            if (sSubThread != NULL || sSubComposedSerial != sSubSerial + 1u ||
+            if (sSubAsync != NULL) {
+                /* (composed on core 1: SubAsyncFrame took it) */
+            } else if (sSubThread != NULL || sSubComposedSerial != sSubSerial + 1u ||
                 sSubComposedMb != sSplit[1].masterBright || sSubComposedHas3d != sSplit[1].has3d) {
                 NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
                 memcpy(sPixelsRight[1], sPixels[1], sizeof(sPixels[1]));
@@ -3864,6 +3965,7 @@ static void StartDisplayThread(s32 priority)
     sSplit[0].snapshot = 0;
     sSplit[1].snapshot = 0;
     NitroPort_Log("[display] couldn't start the display thread; the pictures stay on the game's thread");
+    SubAsyncStart(priority);
 }
 
 /* The eyes' shift with the slider all the way up: the farthest polygons
