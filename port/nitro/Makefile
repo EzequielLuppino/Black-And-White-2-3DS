@@ -112,6 +112,11 @@ $(OUT)/port/%.o: $(PORT)/%.c
 # vertices ~0.5 ms less a scene on the console (2026-11-28).
 # The same results (no fused multiply-add on the 3DS's VFP), loops unrolled.
 $(OUT)/port/nitro/src/port_gx3d_vertex.o: PORT_CFLAGS_OWN += -O3
+# PORT_PROF=1: the geometry's code hooked for main_3ds.c's sampler (only
+# this file: with all the port's code hooked the console crashed at start)
+ifeq ($(PORT_PROF),1)
+$(OUT)/port/nitro/src/port_gx3d.o: PORT_CFLAGS_OWN += -finstrument-functions
+endif
 
 # The platform layer includes libctru's headers, which must not meet the
 # SDK's (both define u8, u16...), so it is compiled on its own.

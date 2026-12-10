@@ -851,6 +851,20 @@ static void IdleSpin(void *arg)
  * thread alone. With the port's code hooked too, each thread's slot in its
  * thread-local storage, the console crashed at start, 2026-12-10) */
 static void *volatile sProfSlot;
+/* (with port_gx3d.c hooked too, PORT_PROF=1's build: the geometry thread's
+ * place in a slot of its own, told apart by its thread-local storage's
+ * address (read in place, CP15's c13), sProfGeoTls; any other thread's
+ * hooks in port_gx3d.c (the second stage's, on core 1) ignored) */
+static void *volatile sProfGeoSlot;
+static void *volatile sProfGeoTls, *volatile sProfGameTls;
+static inline void *ProfTls(void) __attribute__((always_inline, no_instrument_function));
+static inline void *ProfTls(void)
+{
+    void *t;
+
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(t));
+    return t;
+}
 /* (a spinner at the lowest priority on core 0 counts while nothing else
  * runs there: a sample after it moved is idle, the game waiting for the
  * V-blank among it, which no NITRO_WHERE of the game's thread shows) */
@@ -859,40 +873,45 @@ void __cyg_profile_func_enter(void *fn, void *site) __attribute__((no_instrument
 void __cyg_profile_func_exit(void *fn, void *site) __attribute__((no_instrument_function));
 void __cyg_profile_func_enter(void *fn, void *site)
 {
+    void *t = ProfTls();
+
     (void)site;
-    sProfSlot = fn;
+    if (t == sProfGameTls) {
+        sProfSlot = fn;
+    } else if (t == sProfGeoTls) {
+        sProfGeoSlot = fn;
+    }
 }
 void __cyg_profile_func_exit(void *fn, void *site)
 {
+    void *t = ProfTls();
+
     (void)fn;
-    sProfSlot = site;
-}
-
-#define PROF_SLOTS 4096
-static uintptr_t sProfAddr[PROF_SLOTS];
-static u32 sProfCount[PROF_SLOTS];
-static u32 sProfCat[6];   /* (game, geometry, 3D drawing, game waiting, idle, table full) */
-/* (with the game's samples: its thread's NITRO_WHERE then, the frame hook's
- * step, and the display's, where[4]: what the port's code was doing when
- * the hooks' last place was the game's loop) */
-#define PROF_WHERE 64
-static const char *sProfWhere[2][PROF_WHERE];
-static u32 sProfWhereCount[2][PROF_WHERE];
-
-static void ProfWhereNote(int t, const char *w) __attribute__((no_instrument_function));
-static void ProfWhereNote(int t, const char *w)
-{
-    int k;
-
-    for (k = 0; k < PROF_WHERE; k++) {
-        if (sProfWhere[t][k] == w || sProfWhere[t][k] == NULL) {
-            sProfWhere[t][k] = w;
-            sProfWhereCount[t][k]++;
-            return;
-        }
+    if (t == sProfGameTls) {
+        sProfSlot = site;
+    } else if (t == sProfGeoTls) {
+        sProfGeoSlot = site;
     }
 }
 
+#define PROF_SLOTS 4096
+static u32 sProfCat[6];   /* (game, geometry, 3D drawing, game waiting, idle, table full) */
+static uintptr_t sProfAddr[2][PROF_SLOTS];
+static u32 sProfCount[2][PROF_SLOTS];
+
+static void ProfNote(int t, uintptr_t a)
+{
+    unsigned h = (unsigned)((a >> 2) * 2654435761u) % PROF_SLOTS, k;
+
+    for (k = 0; k < PROF_SLOTS; k++, h = (h + 1) % PROF_SLOTS) {
+        if (sProfAddr[t][h] == a || sProfAddr[t][h] == 0) {
+            sProfAddr[t][h] = a;
+            sProfCount[t][h]++;
+            return;
+        }
+    }
+    sProfCat[5]++;
+}
 static int ProfBusy(const char *w)
 {
     return w != NULL && strstr(w, "wait") == NULL && strstr(w, "idle") == NULL && strstr(w, "sleeps") == NULL;
@@ -918,21 +937,10 @@ static void ProfSample(void)
         sProfCat[4]++;
     } else if (ProfBusy(geo)) {
         sProfCat[1]++;
+        ProfNote(1, (uintptr_t)sProfGeoSlot);
     } else if (!gameWaits) {
-        uintptr_t a = (uintptr_t)sProfSlot;
-        unsigned h = (unsigned)((a >> 2) * 2654435761u) % PROF_SLOTS, k;
-
         sProfCat[0]++;
-        for (k = 0; k < PROF_SLOTS; k++, h = (h + 1) % PROF_SLOTS) {
-            if (sProfAddr[h] == a || sProfAddr[h] == 0) {
-                sProfAddr[h] = a;
-                sProfCount[h]++;
-                break;
-            }
-        }
-        if (k == PROF_SLOTS) {
-            sProfCat[5]++;
-        }
+        ProfNote(0, (uintptr_t)sProfSlot);
     } else if (ProfBusy(gpu)) {
         sProfCat[2]++;
     } else {
@@ -942,24 +950,27 @@ static void ProfSample(void)
 
 static void ProfDump(void)
 {
-    int n, k;
+    int n, k, t;
 
     NitroPort_Log("[prof] samples: game %lu, geometry %lu, 3D drawing %lu, game waiting %lu, idle %lu, lost %lu",
                   (unsigned long)sProfCat[0], (unsigned long)sProfCat[1], (unsigned long)sProfCat[2],
                   (unsigned long)sProfCat[3], (unsigned long)sProfCat[4], (unsigned long)sProfCat[5]);
-    for (n = 0; n < 40; n++) {
-        int best = -1;
+    for (t = 0; t < 2; t++) {
+        for (n = 0; n < 40; n++) {
+            int best = -1;
 
-        for (k = 0; k < PROF_SLOTS; k++) {
-            if (sProfCount[k] != 0 && (best < 0 || sProfCount[k] > sProfCount[best])) {
-                best = k;
+            for (k = 0; k < PROF_SLOTS; k++) {
+                if (sProfCount[t][k] != 0 && (best < 0 || sProfCount[t][k] > sProfCount[t][best])) {
+                    best = k;
+                }
             }
+            if (best < 0) {
+                break;
+            }
+            NitroPort_Log("[prof] %s %08lx %lu", t ? "geo" : "game", (unsigned long)sProfAddr[t][best],
+                          (unsigned long)sProfCount[t][best]);
+            sProfCount[t][best] = 0;
         }
-        if (best < 0) {
-            break;
-        }
-        NitroPort_Log("[prof] %08lx %lu", (unsigned long)sProfAddr[best], (unsigned long)sProfCount[best]);
-        sProfCount[best] = 0;
     }
     memset(sProfAddr, 0, sizeof(sProfAddr));
     memset(sProfCount, 0, sizeof(sProfCount));
@@ -5358,6 +5369,7 @@ static void GxThreadMain(void *arg)
 {
     (void)arg;
     NitroPort_CrashHandlerHere();
+    sProfGeoTls = ProfTls();
     NitroPort_Gx3dThreadMain(&sGxRunning);
 }
 
@@ -6120,6 +6132,7 @@ static void GameMain(void *arg)
 
     (void)arg;
     NitroPort_CrashHandlerHere();
+    sProfGameTls = ProfTls();
     /* (the stall detector's stack walk needs this thread's bounds too) */
     NitroPort_NoteAdoptedStack(top, top - 2u * 1024u * 1024u);
     NitroPort_Start(PAK_PATH, MANIFEST_PATH, SAVE_PATH);
@@ -6420,6 +6433,12 @@ int main(int argc, char **argv)
             sWideOn = atoi(getenv("PORT_WIDE")) != 0;
         }
         NitroPort_Log("[pokebw2] wider screen %s", sWideOn ? "on (PORT_WIDE=0: off)" : "off");
+        /* (off as an Old 3DS: it never shows 60 frames a second, and making
+         * them was 8% of its geometry thread's time in the field, the
+         * profiler's, 2026-12-10) */
+        if (O3dsMode()) {
+            sInterpOption = 0;
+        }
 #if PORT_DEBUG
         if (getenv("PORT_INTERP") != NULL) {
             sInterpOption = atoi(getenv("PORT_INTERP"));
