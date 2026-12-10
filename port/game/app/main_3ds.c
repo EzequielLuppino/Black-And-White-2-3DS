@@ -2141,6 +2141,15 @@ static u32 sOverSerial, sOverHashedSerial = 0xFFFFFFFFu, sOverHash;
  * count each slot's wider sides were made at, plus one, 0 for none: made
  * every frame, 2026-12-09) */
 static u32 sUnderHashedSerial = 0xFFFFFFFFu, sUnderHash;
+/* (the lower screen the same way, when the game's thread draws engine B (no
+ * helper): its drawings counted (sSubSerial); the count, master brightness
+ * and 3D bit sPixels[1] was last composed with (sSubComposedSerial, plus
+ * one, 0 for none): composed again only when one moved, and counted
+ * (sBottomSerial), the count the lower picture was last hashed at with that
+ * hash. Composed and hashed every frame, 2.7 ms of an Old 3DS's frame in
+ * the field, 2026-12-09) */
+static u32 sSubSerial, sSubComposedSerial, sBottomSerial, sBottomHashedSerial = 0xFFFFFFFFu, sBottomHash;
+static int sSubComposedMb, sSubComposedHas3d;
 static u32 sSlotSidesSerial[PRESENT_SLOTS];
 
 /* (the 2D in front, row by row: each row's hash, of its colours and alphas,
@@ -2482,8 +2491,17 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
 #endif
     if (bottom565 != NULL || bottom != NULL) {
         /* (converted on the helper already, or the DS's colours) */
-        u32 t = PresentHashWords(bottom565 != NULL ? (const void *)bottom565 : (const void *)bottom, 256 * 192 / 2,
+        u32 t;
+
+        if (bottom565 == NULL && bottom == sPixels[1] && sSubThread == NULL && sBottomHashedSerial == sBottomSerial) {
+            t = sBottomHash;   /* (not composed again since it was hashed) */
+        } else {
+            t = PresentHashWords(bottom565 != NULL ? (const void *)bottom565 : (const void *)bottom, 256 * 192 / 2,
                                  bottom565 != NULL ? 0x2545F491u : 0x811C9DC5u);
+            sBottomHashedSerial = bottom565 == NULL && bottom == sPixels[1] && sSubThread == NULL ? sBottomSerial
+                                                                                                   : 0xFFFFFFFFu;
+            sBottomHash = t;
+        }
 
         if (sSlotTag[slot][TAG_BOTTOM] != t) {
             if (bottom565 != NULL) {
@@ -3181,7 +3199,9 @@ static void DisplayFrame(u64 perfT0)
         PROBE_END(3, "2dA");
 #endif
         if (sSubThread == NULL && SubRedrawDue()) {
-            (void)NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1]);
+            if (NitroPort_Render2DSplitIfChanged(1, sUnder[1], &sSplit[1])) {
+                sSubSerial++;
+            }
         }
     }
 #if PORT_DEBUG
@@ -3428,8 +3448,15 @@ static void DisplayFrame(u64 perfT0)
         PROBE_END(4, sSubThread != NULL ? "2dBwait" : "2dB");
 #endif
         if (sSubThread == NULL || !(sHelperBlit || sHelperCompose)) {
-            NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
-            memcpy(sPixelsRight[1], sPixels[1], sizeof(sPixels[1]));
+            if (sSubThread != NULL || sSubComposedSerial != sSubSerial + 1u ||
+                sSubComposedMb != sSplit[1].masterBright || sSubComposedHas3d != sSplit[1].has3d) {
+                NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
+                memcpy(sPixelsRight[1], sPixels[1], sizeof(sPixels[1]));
+                sBottomSerial++;
+                sSubComposedSerial = sSubThread == NULL ? sSubSerial + 1u : 0;
+                sSubComposedMb = sSplit[1].masterBright;
+                sSubComposedHas3d = sSplit[1].has3d;
+            }
         }
 #if PORT_DEBUG
         perfT2d = svcGetSystemTick();   /* (the bottom screen's done) */
