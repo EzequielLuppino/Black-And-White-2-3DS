@@ -35,7 +35,7 @@ static const char *const kNames[C_COUNT] = {
     "vertices in runs of 65 or more",
 };
 static unsigned long long sCount[C_COUNT];
-static unsigned long sScenes;
+static unsigned long sScenes, sWBuffer;
 static uint32_t sLastAttr, sLastTex, sLastPltt;
 static int sStarted;
 static unsigned long sRun;   /* (the vertices of the run going on) */
@@ -56,7 +56,7 @@ static void Report(void)
     if (sScenes == 0) {
         return;
     }
-    printf("census: %lu scenes\n", sScenes);
+    printf("census: %lu scenes, %lu of them W-buffered\n", sScenes, sWBuffer);
     for (k = 0; k < C_COUNT; k++) {
         printf("  %-68s %9.1f a scene", kNames[k], (double)sCount[k] / sScenes);
         if (k > C_ALL && (k < C_MATRIX_RUNS || k >= C_RUN4) && sCount[C_ALL] != 0) {
@@ -66,8 +66,9 @@ static void Report(void)
     }
 }
 
-void Gx3dCensusScene(void)
+void Gx3dCensusScene(uint32_t swapParam)
 {
+    sWBuffer += (swapParam & 2u) != 0;
     if (!sStarted) {
         sStarted = 1;
         atexit(Report);

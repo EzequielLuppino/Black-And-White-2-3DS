@@ -59,6 +59,30 @@ typedef struct NitroGx3dTriangle {
 
 #define NITRO_GX3D_REGS_AT 0x320u
 #define NITRO_GX3D_REGS_SIZE 0xA0u
+/* (an Old 3DS: the GPU path, docs/gpu-vertex-plan.md) A vertex of the GPU
+ * path: its clip coordinates (20.12, as the CPU path makes them), its
+ * colour (RGB555, lit or COLOR's) and texture coordinates (1/16 texel,
+ * through the texture matrix already). */
+typedef struct NitroGx3dGpuSrc {
+    int32_t clip[4];
+    int32_t s, t;
+    uint16_t color;
+} NitroGx3dGpuSrc;
+/* A draw of the GPU path: its vertices and triangles (indices into the
+ * scene's gpu_verts), the polygons' state (as a batch's) and viewport. */
+typedef struct NitroGx3dGpuDraw {
+    int32_t viewport[4];
+    uint32_t polygon_attr, texture_param, palette_base;
+    uint32_t vfirst, vcount, ifirst, icount;
+} NitroGx3dGpuDraw;
+#define NITRO_GX3D_GPU_VERTS 12288u
+#define NITRO_GX3D_GPU_INDICES 36864u
+#define NITRO_GX3D_GPU_DRAWS 512u
+/* Whether the geometry may put the polygons of long runs of plain opaque
+ * ones on the GPU path (port_gx3d.c; set by the program each frame: an
+ * Old 3DS, no sun shadows). */
+extern volatile int NitroPort_Gx3dGpuVertices;
+
 typedef struct NitroGx3dScene {
     uint32_t count, dropped, serial;
     /* W-buffer/Z-buffer mode belongs to the completed frame (SWAP_BUFFERS),
@@ -118,6 +142,14 @@ typedef struct NitroGx3dScene {
      * memory is tight). */
     uint32_t shadow_count;
     NitroGx3dTriangle *shadow_triangles;
+    /* The GPU path's (NitroPort_Gx3dGpuVertices): polygons whose clipping,
+     * staging and drawing order are the GPU's, drawn before the opaque
+     * batches; gpu_lost: polygons that didn't fit. The arrays are made the
+     * first time it's on (NULL before, the counts 0). */
+    uint32_t gpu_vcount, gpu_icount, gpu_dcount, gpu_lost;
+    NitroGx3dGpuSrc *gpu_verts;
+    uint16_t *gpu_indices;
+    NitroGx3dGpuDraw *gpu_draws;
 } NitroGx3dScene;
 
 /* In-between scenes (60 frames a second in the field; port_gx3d.c): with

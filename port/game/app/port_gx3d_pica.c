@@ -4612,42 +4612,63 @@ static u32 widen5(u32 v)
  * divisions were most of the depths' time (Amity Square's lake, 4 ms a
  * scene for 6,300 vertices, 2026-11-09). */
 static float sVertexDepth[NITRO_GX3D_PICA_MAX_VERTICES];
+/* (one triangle's part: its corners p[], their depths d[]) */
+static float ds_rows_farthest_tri(const NitroGx3dGpuVertex *const *p3,const float *d3,int wbuffer,float b,float farthest)
+{
+    int i,side;
+    /* Nothing of a triangle is farther than its farthest corner (w
+     * above 0 at all three: d along an edge goes from one corner's to
+     * the other's, -z / w of two straight lines' with w not 0 between,
+     * or -z itself): one with none farther than the farthest found so
+     * far can't change it, its edges not worked out. The same answer;
+     * the edges' crossings were most of the depths' time (Amity
+     * Square's lake, 2 ms a scene, 2026-11-09), and after a few
+     * triangles almost none is farther. */
+    if(p3[0]->position[3]>0.0f && p3[1]->position[3]>0.0f && p3[2]->position[3]>0.0f &&
+       d3[0]<=farthest && d3[1]<=farthest && d3[2]<=farthest)
+        return farthest;
+    for(i=0;i<3;i++){
+        const float *p=p3[i]->position,*q=p3[(i+1)%3]->position;
+        if(p[3]>0.0f && p[1]<=b*p[3] && p[1]>=-b*p[3]){
+            float d=d3[i];
+            if(d>farthest)farthest=d;
+        }
+        for(side=-1;side<=1;side+=2){
+            /* where y - side b w changes sign along p..q */
+            float fp=p[1]-side*b*p[3],fq=q[1]-side*b*q[3],u,z,w;
+            if((fp<0.0f)==(fq<0.0f) || fp==fq)continue;
+            u=fp/(fp-fq);
+            z=p[2]+u*(q[2]-p[2]);
+            w=p[3]+u*(q[3]-p[3]);
+            if(w<=0.0f)continue;
+            {
+                float d=wbuffer? -z : -z/w;
+                if(d>farthest)farthest=d;
+            }
+        }
+    }
+    return farthest;
+}
+/* (the GPU path's triangles too, an Old 3DS: indices into v and depth,
+ * gpu_path_prepare's; set before normalize_depth, NULL otherwise. Without
+ * them the farthest came from the CPU path's few triangles left, changing
+ * from scene to scene: the fog of a cliff and a sign at the screen's top
+ * went lighter and darker each scene, 2026-12-11) */
+static const u16 *sRowsIdx;
+static u32 sRowsIdxN;
 static float ds_rows_farthest(const NitroGx3dGpuVertex *v,const float *depth,size_t count,int wbuffer,float b)
 {
     float farthest=-1.0f;
     size_t t;
-    int i,side;
     for(t=0;t+2<count;t+=3){
-        /* Nothing of a triangle is farther than its farthest corner (w
-         * above 0 at all three: d along an edge goes from one corner's to
-         * the other's, -z / w of two straight lines' with w not 0 between,
-         * or -z itself): one with none farther than the farthest found so
-         * far can't change it, its edges not worked out. The same answer;
-         * the edges' crossings were most of the depths' time (Amity
-         * Square's lake, 2 ms a scene, 2026-11-09), and after a few
-         * triangles almost none is farther. */
-        if(v[t].position[3]>0.0f && v[t+1].position[3]>0.0f && v[t+2].position[3]>0.0f &&
-           depth[t]<=farthest && depth[t+1]<=farthest && depth[t+2]<=farthest)
-            continue;
-        for(i=0;i<3;i++){
-            const float *p=v[t+i].position,*q=v[t+(i+1)%3].position;
-            if(p[3]>0.0f && p[1]<=b*p[3] && p[1]>=-b*p[3]){
-                float d=depth[t+i];
-                if(d>farthest)farthest=d;
-            }
-            for(side=-1;side<=1;side+=2){
-                /* where y - side b w changes sign along p..q */
-                float fp=p[1]-side*b*p[3],fq=q[1]-side*b*q[3],u,z,w;
-                if((fp<0.0f)==(fq<0.0f) || fp==fq)continue;
-                u=fp/(fp-fq);
-                z=p[2]+u*(q[2]-p[2]);
-                w=p[3]+u*(q[3]-p[3]);
-                if(w<=0.0f)continue;
-                {
-                    float d=wbuffer? -z : -z/w;
-                    if(d>farthest)farthest=d;
-                }
-            }
+        const NitroGx3dGpuVertex *p3[3]={&v[t],&v[t+1],&v[t+2]};
+        farthest=ds_rows_farthest_tri(p3,&depth[t],wbuffer,b,farthest);
+    }
+    if(sRowsIdx){
+        for(t=0;t+2<sRowsIdxN;t+=3){
+            const NitroGx3dGpuVertex *p3[3]={&v[sRowsIdx[t]],&v[sRowsIdx[t+1]],&v[sRowsIdx[t+2]]};
+            float d3[3]={depth[sRowsIdx[t]],depth[sRowsIdx[t+1]],depth[sRowsIdx[t+2]]};
+            farthest=ds_rows_farthest_tri(p3,d3,wbuffer,b,farthest);
         }
     }
     return farthest;
@@ -4665,19 +4686,23 @@ static int scene_fogged(void)
  * (NitroPort_Gx3dBuildBatchesDepths), else worked out here from their
  * positions. */
 typedef struct DepthOut { float a,k,cap; int capOn; } DepthOut;
-static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,uint32_t swap,uint32_t screenHeight,int known,int exact,
-                                 float *depth,u32 disp3d,const float *range,DepthOut *o)
+/* (extra: vertices after count, the GPU path's: spread as the rest, not
+ * triangles in threes for ds_rows_farthest) */
+static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,size_t extra,uint32_t swap,uint32_t screenHeight,
+                                 int known,int exact,float *depth,u32 disp3d,const float *range,DepthOut *o)
 {
     int wbuffer=(swap&2u)!=0;
     float lo=1.0f,hi=0.0f,k;
-    size_t i;
+    size_t i,all;
     if(count>NITRO_GX3D_PICA_MAX_VERTICES)count=NITRO_GX3D_PICA_MAX_VERTICES;
+    if(extra>NITRO_GX3D_PICA_MAX_VERTICES-count)extra=NITRO_GX3D_PICA_MAX_VERTICES-count;
+    all=count+extra;
     if(known && range){
         /* (the pieces' ranges: the same minimum and maximum) */
         if(range[0]<lo)lo=range[0];
         if(range[1]>hi)hi=range[1];
     }else if(known){
-        for(i=0;i<count;i++){
+        for(i=0;i<all;i++){
             float d=depth[i];
             if(d<lo)lo=d;
             if(d>hi)hi=d;
@@ -4703,7 +4728,7 @@ static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,uint32_t swa
                               cap,hi,sFogCapScenes);
         }
     }
-    if(!count || hi<=lo){o->a=0.0f;o->k=1.0f;return;}
+    if(!all || hi<=lo){o->a=0.0f;o->k=1.0f;return;}
     k=1.0f/(hi-lo);
     if(wbuffer && k>4096.0f)k=4096.0f;
     /* Not past 1 (rounding): a hair's margin at the far end. */
@@ -4753,7 +4778,7 @@ static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,uint32_t swa
          * share of the full range proportional to how much distance separates
          * it from its neighbours -- no dependence on iz surviving intact.
          */
-        for(i=0;i<count;i++){
+        for(i=0;i<all;i++){
             float w=v[i].position[3],d=depth[i];
             if(!(w>0.0f)){v[i].position[2]=0.0f;continue;}
             if(!(d>lo&&d<=hi)){
@@ -4767,7 +4792,7 @@ static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,uint32_t swa
     /* (and DEPTH_NEAR at the near end: d' = DEPTH_NEAR + (d - lo) k) */
     k*=1.0f-DEPTH_NEAR;
     o->a=lo-DEPTH_NEAR/k;o->k=k;
-    for(i=0;i<count;i++){
+    for(i=0;i<all;i++){
         float w=v[i].position[3];
         if(w>0.0f){
             /* z = -d w  ->  -(DEPTH_NEAR + (d - lo) k) w, d as above */
@@ -4779,12 +4804,13 @@ static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,uint32_t swa
     }
 }
 /* (the 3D's thread: the scene's depths spread, into the globals the draw uses) */
-static void normalize_depth(NitroGx3dGpuVertex *v,size_t count,uint32_t swap,uint32_t screenHeight,int known,int exact)
+static void normalize_depth(NitroGx3dGpuVertex *v,size_t count,size_t extra,uint32_t swap,uint32_t screenHeight,
+                            int known,int exact)
 {
     DepthOut o;
     float range[2]={sBuildLo,sBuildHi};
     o.a=sDepthA;o.k=sDepthK;o.cap=sFogCap;o.capOn=sFogCapOn;
-    normalize_depth_into(v,count,swap,screenHeight,known,exact,sVertexDepth,sDisp3d,sBuildRangeOk?range:NULL,&o);
+    normalize_depth_into(v,count,extra,swap,screenHeight,known,exact,sVertexDepth,sDisp3d,sBuildRangeOk?range:NULL,&o);
     sBuildRangeOk=0;
     sDepthA=o.a;sDepthK=o.k;sFogCap=o.cap;sFogCapOn=o.capOn;
 }
@@ -5713,7 +5739,7 @@ static void async_main(void *arg)
                                              &j->lost,j->order,j->scratch,j->at,&n);
             NitroPort_Gx3dBuildRange(scene,j->order,j->at,0,n,verts,j->depth,0);
             j->dout.a=0.0f;j->dout.k=1.0f;j->dout.cap=0.0f;j->dout.capOn=0;
-            normalize_depth_into(verts,j->count,exact?(scene->swap_param&~2u):scene->swap_param,scene->screen_height,1,0,
+            normalize_depth_into(verts,j->count,0,exact?(scene->swap_param&~2u):scene->swap_param,scene->screen_height,1,0,
                                  j->depth,scene->disp3dcnt,NULL,&j->dout);
             /* (from the core that wrote them) */
             if(j->count)pica_flush(verts,(u32)(j->count*sizeof(NitroGx3dGpuVertex)));
@@ -5757,6 +5783,124 @@ void NitroPort_PicaPrepare(const NitroGx3dScene *scene)
     __atomic_store_n(&sAsync.state,1,__ATOMIC_RELEASE);
     LightEvent_Signal(&sAsyncGo);
 }
+/* ------------------------------------------- the GPU path (an Old 3DS)
+ * docs/gpu-vertex-plan.md. The scene's polygons the geometry left to the
+ * GPU's own clipping (NitroGx3dScene.gpu_draws): in view, facing a drawn
+ * side, nothing past the near or far plane, opaque and plain. Each vertex
+ * once (port_gx3d_vertex.c: the position and depth the CPU path's
+ * triangle corners get, the same functions), after the CPU's in the
+ * scene's vertex buffer, their depths with theirs (normalize_depth spreads
+ * them all alike); their triangles in an index buffer of the slot's own.
+ * Drawn before the batches: all opaque. */
+static u16 *sGpuIdx[VERT_BUFS];
+static int sGpuIdxFailed;
+typedef struct GpuPathDraw { uint32_t attr,tex,pltt,ifirst,icount; } GpuPathDraw;
+static GpuPathDraw sGpuPath[NITRO_GX3D_GPU_DRAWS];
+static unsigned sGpuPathN;
+static u32 sGpuPathIdxN;   /* (the prepared scene's indices: ds_rows_farthest's) */
+static int sGpuPathSlot=-1;
+static uint32_t sGpuPathSerial;
+/* (the [gpupath] line: scenes with GPU draws, their draws and triangles,
+ * and those left out: no room, or a W-buffered scene) */
+static u32 sGpuPathScenes,sGpuPathDraws,sGpuPathTris,sGpuPathLeftOut;
+/* (R+SELECT, debug builds: the GPU path's polygons tinted red) */
+volatile int NitroPort_PicaGpuTint;
+
+/* Whether the scene's GPU draws are drawn: some, a Z-buffered scene (the
+ * geometry starts the GPU path a scene after a W-buffered one; the first
+ * W-buffered scene still has them, left out: its exact depths aren't
+ * these), and an index buffer. */
+static int gpu_path_wanted(const NitroGx3dScene *scene,int slot)
+{
+    if(!scene->gpu_dcount)return 0;
+    if(scene->swap_param&2u){sGpuPathLeftOut++;return 0;}
+    if(!sGpuIdx[slot] && !sGpuIdxFailed){
+        sGpuIdx[slot]=linearAlloc(NITRO_GX3D_GPU_INDICES*sizeof(u16));
+        if(!sGpuIdx[slot]){
+            sGpuIdxFailed=1;
+            NitroPort_Log("[gpupath] no linear memory for the index buffers: the GPU path's draws left out");
+        }
+    }
+    return sGpuIdx[slot]!=NULL;
+}
+/* (before normalize_depth) The draws' vertices after the CPU's count in
+ * verts, their depths after the CPU's in depth, the range widened (lo, hi:
+ * the CPU's pieces', when known); their indices in the slot's buffer.
+ * Returns the vertices added. */
+static size_t gpu_path_prepare(const NitroGx3dScene *scene,int slot,NitroGx3dGpuVertex *verts,size_t count,
+                               float *depth,float *lo,float *hi)
+{
+    u16 *idx=sGpuIdx[slot];
+    size_t at=count,room=NITRO_GX3D_PICA_MAX_VERTICES>count?NITRO_GX3D_PICA_MAX_VERTICES-count:0;
+    u32 ii=0,d,tris=0;
+    sGpuPathN=0;
+    for(d=0;d<scene->gpu_dcount;d++){
+        const NitroGx3dGpuDraw *g=&scene->gpu_draws[d];
+        GpuPathDraw *o;
+        u32 j;
+        if(g->vcount>room-(at-count) || ii+g->icount>NITRO_GX3D_GPU_INDICES){sGpuPathLeftOut++;break;}
+        if(!g->icount)continue;
+        NitroPort_Gx3dGpuPathVertices(scene,g,verts+at,depth+at,lo,hi);
+        if(__atomic_load_n(&NitroPort_PicaGpuTint,__ATOMIC_RELAXED)){
+            for(j=0;j<g->vcount;j++){verts[at+j].color[1]>>=2;verts[at+j].color[2]>>=2;}
+        }
+        for(j=0;j<g->icount;j++)idx[ii+j]=(u16)(scene->gpu_indices[g->ifirst+j]-g->vfirst+at);
+        o=&sGpuPath[sGpuPathN++];
+        o->attr=g->polygon_attr;o->tex=g->texture_param;o->pltt=g->palette_base;
+        o->ifirst=ii;o->icount=g->icount;
+        at+=g->vcount;
+        ii+=g->icount;
+        tris+=g->icount/3u;
+    }
+    if(ii)pica_flush(idx,ii*(u32)sizeof(u16));
+    sGpuPathIdxN=ii;
+    sGpuPathSlot=slot;
+    sGpuPathSerial=scene->serial;
+    sGpuPathScenes++;
+    sGpuPathDraws+=sGpuPathN;
+    sGpuPathTris+=tris;
+    return at-count;
+}
+/* (pica_render, each eye, before the batches) The GPU path's draws, in the
+ * opaque batches' state (their texture, combiner, the eye's shift, fog; no
+ * polygon ID for the outlines yet). */
+static void gpu_path_draw(const NitroGx3dScene *scene)
+{
+    u32 d;
+    if(!sGpuPathN || sGpuPathSerial!=scene->serial || sGpuPathSlot<0 || !sGpuIdx[sGpuPathSlot])return;
+    /* (the fragment state's cache emptied first, as the batches' loop does:
+     * it held the frame before's, and what the presents set since went
+     * unseen, the draws taking whatever combiner and tests were left: a
+     * cliff and a sign lighter and darker from one scene to the next,
+     * 2026-12-11) */
+    fx_reset();
+    sBoundTexKnown=0;
+    for(d=0;d<sGpuPathN;d++){
+        const GpuPathDraw *g=&sGpuPath[d];
+        uint32_t attr=g->attr;
+        int textured=g->tex!=0 && !__atomic_load_n(&sNoTex,__ATOMIC_RELAXED);
+        GPU_TESTFUNC depthFunc=(attr&(1u<<14))?GPU_LEQUAL:(sDepthMapExact?GPU_LEQUAL:GPU_LESS);
+        if(textured){
+            C3D_Tex *tex=get_texture(g->tex,g->pltt);
+            if(!tex)textured=0;
+            else bind_tex(tex);
+        }
+        if(sFx.on)fx_combiner(attr,textured);
+        else set_combiner(attr,textured);
+        batch_stereo(attr);
+        batch_fog(attr);
+        fx_stencil_test(true,GPU_ALWAYS,0xFF,0xFF,0xFF);
+        fx_stencil_op(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_REPLACE);
+        fx_alpha_test(true,GPU_GREATER,0);
+        fx_alpha_blend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
+        fx_depth_test(true,depthFunc,GPU_WRITE_ALL);
+        if(!room_for_draw())break;
+        C3D_DrawElements(GPU_TRIANGLES,(int)g->icount,C3D_UNSIGNED_SHORT,sGpuIdx[sGpuPathSlot]+g->ifirst);
+    }
+    batch_stereo(0);
+    C3Di_UpdateContext();
+}
+
 static int pica_render(const NitroGx3dScene *scene, unsigned *dropped);
 int NitroPort_PicaRender(const NitroGx3dScene *scene, unsigned *dropped)
 {
@@ -6011,6 +6155,15 @@ static int pica_render(const NitroGx3dScene *scene, unsigned *dropped)
                 }
                 if(j==i)distinct++;
             }
+            if(sGpuPathScenes){
+                extern uint32_t NitroPort_Gx3dGpuStats[4];
+                NitroPort_Log("[gpupath] scenes with the GPU's own transform %lu, %lu draws, %lu triangles in all "
+                              "(this scene's %u draws); left out %lu; the geometry's runs on it %lu, not %lu, "
+                              "its vertices %lu",
+                              (unsigned long)sGpuPathScenes,(unsigned long)sGpuPathDraws,(unsigned long)sGpuPathTris,
+                              sGpuPathN,(unsigned long)sGpuPathLeftOut,(unsigned long)NitroPort_Gx3dGpuStats[0],
+                              (unsigned long)NitroPort_Gx3dGpuStats[1],(unsigned long)NitroPort_Gx3dGpuStats[2]);
+            }
             NitroPort_Log("[batches] %u triangles: %u opaque batches (%u states), %u translucent; composes %lu, "
                           "with the front 2D %lu; textures in VRAM %lu bytes (%lu made; copies %lu waited for, "
                           "%lu queued), %lu bytes in all, VRAM free %lu; scenes recorded before their frame %lu, prepared ahead %lu; on core 1 %lu (waited for %lu "
@@ -6040,9 +6193,22 @@ static int pica_render(const NitroGx3dScene *scene, unsigned *dropped)
          * (Their depth was the CPU rasterizer's integer iz, 1/W x 2^18:
          * at the title's W of ~20000 a dozen levels for all of Kyurem,
          * and the body overwrote the ice plates in front of it.) */
-        normalize_depth(verts,count,exact?(scene->swap_param&~2u):scene->swap_param,
+        size_t extra=0;
+
+        /* (the GPU path's vertices after the CPU's, their depths with them:
+         * spread over the scene's range as theirs are) */
+        sGpuPathN=0;
+        if(gpu_path_wanted(scene,slot)){
+            float lo=sBuildRangeOk?sBuildLo:3.0e38f,hi=sBuildRangeOk?sBuildHi:-3.0e38f;
+            extra=gpu_path_prepare(scene,slot,verts,count,sVertexDepth,&lo,&hi);
+            if(sBuildRangeOk){sBuildLo=lo;sBuildHi=hi;}
+        }
+        if(extra){sRowsIdx=sGpuIdx[slot];sRowsIdxN=sGpuPathIdxN;}
+        normalize_depth(verts,count,extra,exact?(scene->swap_param&~2u):scene->swap_param,
                         scene->screen_height,1,0);
+        sRowsIdx=NULL;
         sDepthMapExact=0;
+        if(extra)pica_flush(verts+count,(u32)(extra*sizeof(*verts)));
     }
     sPrTn=svcGetSystemTick();
 
@@ -6152,6 +6318,17 @@ prepared:
             const NitroGx3dBatch *batch=&sBatches[b];
             if(batch->texture_param && !(sSkipTex && batch->texture_param==sSkipTex))
                 (void)get_texture(batch->texture_param,batch->palette_base);
+        }
+        /* (and the GPU path's draws': theirs made in their draw, after the
+         * frame began, were used before their copy to VRAM had gone through,
+         * the texture as it was before: a cliff and a sign lighter and
+         * darker from one scene to the next, 2026-12-11) */
+        if(sGpuPathSerial==scene->serial){
+            unsigned d;
+            for(d=0;d<sGpuPathN;d++){
+                if(sGpuPath[d].tex && !(sSkipTex && sGpuPath[d].tex==sSkipTex))
+                    (void)get_texture(sGpuPath[d].tex,sGpuPath[d].pltt);
+            }
         }
         sTexEarlyTicks+=svcGetSystemTick()-te;
     }
@@ -6300,6 +6477,9 @@ prepared:
     if(__atomic_load_n(&sSceneScissor,__ATOMIC_RELAXED))
         C3D_SetScissor(GPU_SCISSOR_NORMAL,0,0,(u32)sSceneScissor,(u32)sSceneScissor);
     C3Di_UpdateContext();
+    /* (an Old 3DS: the GPU path's draws first; not recorded for the
+     * presents, the direct mode's: never on there) */
+    if(!dmode)gpu_path_draw(scene);
     {
     int bFrom=0;
     u32 *recBuf,recAt,lastAt=0;

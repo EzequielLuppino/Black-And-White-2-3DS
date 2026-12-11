@@ -209,6 +209,12 @@ void NitroPort_Gx3dSimulateGpuSized(const NitroGx3dScene *scene, uint16_t *out55
  * (remaster.txt: shadows, grade, sun; NitroPort_PicaLook): sun shadows,
  * the colour grade, the sun fixed (degrees) or by the clock. */
 void NitroPort_Gx3dSimulateLook(int shadows, int grade, int fixedSun, float elevation, float azimuth);
+/* (an Old 3DS: the GPU path) A draw's vertices (NitroGx3dScene.gpu_draws)
+ * as the GPU gets them, into out (d->vcount of them), as the CPU path's
+ * triangle corners get them; their depths into depth, their range into
+ * lo..hi (widened). */
+void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene, const NitroGx3dGpuDraw *d, NitroGx3dGpuVertex *out,
+                                   float *depth, float *lo, float *hi);
 /* The batches' steps timed one at a time (port_gx3d_vertex.c); t[5] the
  * plan (NitroPort_Gx3dBuildPlan) and t[6] the whole build
  * (NitroPort_Gx3dBuildRange over every triangle, with depths), as the 3D's

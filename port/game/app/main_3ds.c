@@ -1799,6 +1799,8 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
  * the 2D 9.3 to 7.6 ms a frame. A change waits for the next one due. */
 static int O3dsMode(void);
 static void GxPlaceForScenes(void);
+/* (L+SELECT, debug builds: the GPU path turned off as the game runs) */
+static int sGpuPathUserOff;
 static int SubRedrawDue(void)
 {
     static int sEvery = -1;
@@ -4460,6 +4462,27 @@ void NitroPort_OnFrame(void)
     hidScanInput();
     held = (u16)hidKeysHeld();
 #if PORT_DEBUG
+    {
+        /* (an Old 3DS's GPU path, docs/gpu-vertex-plan.md: L+SELECT turns
+         * it off and on as the game runs, R+SELECT tints its polygons
+         * red; SELECT kept from the game while L or R is held) */
+        extern volatile int NitroPort_PicaGpuTint;
+        u32 down = hidKeysDown();
+
+        if ((held & KEY_L) && (down & KEY_SELECT)) {
+            sGpuPathUserOff = !sGpuPathUserOff;
+            NitroPort_Log("[gpupath] L+SELECT: the GPU path %s", sGpuPathUserOff ? "off" : "on");
+        }
+        if ((held & KEY_R) && (down & KEY_SELECT)) {
+            NitroPort_PicaGpuTint = !NitroPort_PicaGpuTint;
+            NitroPort_Log("[gpupath] R+SELECT: its polygons %s", NitroPort_PicaGpuTint ? "tinted red" : "as they are");
+        }
+        if (held & (KEY_L | KEY_R)) {
+            held &= (u16)~KEY_SELECT;
+        }
+    }
+#endif
+#if PORT_DEBUG
     Perf_Pre(svcGetSystemTick(), 0);
 #endif
 
@@ -4615,6 +4638,39 @@ void NitroPort_OnFrame(void)
 #endif
         NITRO_WHERE(0, "game: frame hook: NitroPort_Gx3dSetStereoStrength");
         NitroPort_Gx3dSetStereoStrength(strength);
+        {
+            /* (an Old 3DS: the field's map transformed by the GPU itself,
+             * docs/gpu-vertex-plan.md; not with the sun shadows, which
+             * need every polygon on the CPU. PORT_GPU_VERTICES=0, debug
+             * builds: off; =1: on, a New 3DS too) */
+            extern int NitroPort_SunShadows(void);
+            static int sGpuVertices = -1;
+
+            if (sGpuVertices < 0) {
+                sGpuVertices = sGpuOn && O3dsMode();
+#if PORT_DEBUG
+                if (getenv("PORT_GPU_VERTICES") != NULL) {
+                    sGpuVertices = sGpuOn && atoi(getenv("PORT_GPU_VERTICES")) != 0;
+                }
+                if (getenv("PORT_GPU_SIDES") != NULL) {
+                    extern int NitroPort_Gx3dGpuSides;
+
+                    NitroPort_Gx3dGpuSides = atoi(getenv("PORT_GPU_SIDES")) != 0;
+                    NitroPort_Log("[pokebw2] polygons crossing the view's sides on the GPU path too (PORT_GPU_SIDES)");
+                }
+#endif
+                NitroPort_Log("[pokebw2] the field's map transformed by the GPU itself: %s",
+                              sGpuVertices ? "on (PORT_GPU_VERTICES=0: off)" : "off");
+            }
+            NitroPort_Gx3dGpuVertices = sGpuVertices && !NitroPort_SunShadows() && !sGpuPathUserOff;
+            {
+                /* (the CPU path's triangles as the GPU path's: edges not
+                 * moved out, port_gx3d_vertex.c) */
+                extern volatile int NitroPort_Gx3dNoExpand;
+
+                NitroPort_Gx3dNoExpand = sGpuVertices && !sGpuPathUserOff;
+            }
+        }
         /* (the in-between scenes with the slider down only, while on) */
         if (sGpuOn) {
             NitroPort_Gx3dSetInterpolation(sInterpOption == 2 || (sInterpOption && strength == 0.0f) ||

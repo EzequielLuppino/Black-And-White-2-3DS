@@ -47,6 +47,13 @@ typedef struct GeoState {
     Matrix xf;
     int64_t xfTrans[4];   /* its row 3, << 12: what (0, 0, 0, 1.0) adds */
     int clipDirty;
+    /* (ensure_clip's: one more each time xf is made, cached or not; the
+     * GPU path's runs end with it: a box test makes it between a matrix
+     * command and the vertices after) */
+    uint32_t xfGen;
+    /* (the GPU path's runs: one more each time the matrix, POLYGON_ATTR,
+     * the texture, its palette or the viewport change) */
+    uint32_t runSerial;
     int32_t wideNum, wideDen;   /* the view's width scale (NitroPort_Gx3dSetWideView) */
     uint32_t stereoFlat;   /* (NitroPort_Gx3dStereoFlat) NITRO_GX3D_ATTR_STEREO_FLAT or 0 */
     int32_t tallNum, tallDen;   /* and its height's (NitroPort_Gx3dSetView) */
@@ -622,6 +629,7 @@ static inline unsigned outcode(const int32_t clip[4])
  * is the game's. */
 static void set_viewport(GeoState *g,uint32_t p0)
 {
+    g->runSerial++;
     g->viewport[0]=(int)(p0&255);
     g->viewport[1]=(int)((p0>>8)&255);
     g->viewport[2]=(int)((p0>>16)&255);
@@ -682,6 +690,8 @@ static void ensure_clip(GeoState *g)
     unsigned j;
     if(!g->clipDirty)return;
     g->clipDirty=0;
+    g->xfGen++;
+    g->runSerial++;
     if(g->posSlot>=0 && !NitroPort_Gx3dNoClipCache){
         /* (a joint's: slot restored, maybe scaled; the same as the last
          * time if the slot, the scale and the view are) */
@@ -1338,7 +1348,7 @@ static void replay_polygon(const PolyRecord *r,int32_t clip[4][4])
     GeoVertex v[4];
     unsigned k,any=0,all=0x3Fu;
     uint32_t attr=s.attr,texparam=s.texparam,plttbase=s.plttbase;
-    s.attr=r->attr;s.texparam=r->texparam;s.plttbase=r->plttbase;
+    s.attr=r->attr;s.texparam=r->texparam;s.plttbase=r->plttbase;s.runSerial++;
     for(k=0;k<r->count;k++){
         memset(&v[k],0,sizeof(v[k]));
         memcpy(v[k].clip,clip[k],sizeof(v[k].clip));
@@ -1355,7 +1365,7 @@ static void replay_polygon(const PolyRecord *r,int32_t clip[4][4])
         if(r->count==4)stage_triangle(&v[0],&v[2],&v[3]);
         end_polygon(1);   /* (the DS's vertex RAM: as the scene's own, roughly) */
     }
-    s.attr=attr;s.texparam=texparam;s.plttbase=plttbase;
+    s.attr=attr;s.texparam=texparam;s.plttbase=plttbase;s.runSerial++;
 }
 /* to_screen's viewport transform, from px and py (DS pixels from the
  * middle): x = (X / W + 1) * width / 2 + x0, y = (1 - Y / W) * height / 2
@@ -1388,7 +1398,7 @@ static void replay_blended(const PolyRecord *p,const PolyRecord *c,int32_t clip[
     NitroGx3dVertex v[4];
     unsigned k;
     uint32_t attr=s.attr,texparam=s.texparam,plttbase=s.plttbase;
-    s.attr=c->attr;s.texparam=c->texparam;s.plttbase=c->plttbase;
+    s.attr=c->attr;s.texparam=c->texparam;s.plttbase=c->plttbase;s.runSerial++;
     for(k=0;k<c->count;k++){
         float w0=(float)p->clip[k][3],w1=(float)c->clip[k][3];
         float r=1.0f/(w0+w1),t=w1*r,dz;
@@ -1409,7 +1419,7 @@ static void replay_blended(const PolyRecord *p,const PolyRecord *c,int32_t clip[
     add_screen_triangle(&v[0],&v[1],&v[2]);
     if(c->count==4)add_screen_triangle(&v[0],&v[2],&v[3]);
     end_polygon(1);
-    s.attr=attr;s.texparam=texparam;s.plttbase=plttbase;
+    s.attr=attr;s.texparam=texparam;s.plttbase=plttbase;s.runSerial++;
 }
 /* Where a vertex is on the screen, -1..1 (w > 0). */
 static int ndc_of(const int32_t clip[4],float *x,float *y)
@@ -2315,6 +2325,7 @@ static inline int stageb_pipe(void)
 }
 static void stageb_finish_scene(const SwapJob *j);
 static void stageb_skip_scene(const SwapJob *j);
+static void gpu_stage(unsigned kind,const GeoVertex *const *p,const PolyCtx *pc);
 static inline __attribute__((always_inline)) void stage_polygon(unsigned kind,GeoVertex *p0,GeoVertex *p1,GeoVertex *p2,GeoVertex *p3,unsigned newVertices);
 /* (the geometry thread) Until the second stage has caught up so far: the
  * jobs before 'job' done. Without a thread of its own (the replay), done
@@ -2416,6 +2427,14 @@ static void stageb_run(const volatile int *running)
         }
         while(r!=w){
             const PolyJob *j=&sJobs[r&(PJOBS-1u)];
+            if(j->kind>=4){
+                /* (a polygon of the GPU path: gpu_emit's) */
+                gpu_stage(j->kind-4u,(const GeoVertex *const *)j->p,&j->pc);
+                __atomic_store_n(&sVDone,j->vmark,__ATOMIC_RELEASE);
+                r++;
+                __atomic_store_n(&sJobRead,r,__ATOMIC_RELEASE);
+                continue;
+            }
             if(j->kind>=2){
                 const SwapJob *sj=&sSwapJobs[j->vmark&(SWAPJOBS-1u)];
                 if(j->kind==2)stageb_finish_scene(sj);
@@ -2491,6 +2510,267 @@ static inline __attribute__((always_inline)) void emit_polygon(unsigned kind,Geo
     pc_take();
     stage_polygon(kind,p0,p1,p2,p3,newVertices);
 }
+
+/* ------------------------------------------- the GPU path (an Old 3DS)
+ * docs/gpu-vertex-plan.md. A run is the vertices one clip matrix, one
+ * polygon state (POLYGON_ATTR, the texture, its palette) and one viewport
+ * see. In a long run of plain opaque polygons (gpu_eligible; long: every
+ * run of its state was 17 vertices or more in the scene before, sGpuHist,
+ * so the billboards, PIXEL PERFECT's sprites, runs of 4, stay as they
+ * are), a polygon in view and facing a side drawn, with all its vertices
+ * in front of the camera and between the near and far planes, isn't
+ * staged: its vertices (their clip coordinates, as the CPU path makes
+ * them) and its triangles go to the scene's GPU draws (gpu_stage, on the
+ * second stage when there's one: kinds 4 and 5), each vertex once, and the
+ * 3D's thread gives each the screen position and depth the CPU path's
+ * would have (port_gx3d_vertex.c: the same functions), without the
+ * clipping, the edges moved out, the staging and the drawing order. The
+ * others (crossing the near or far plane) go the CPU path's way. */
+volatile int NitroPort_Gx3dGpuVertices;
+/* (PORT_GPU_SIDES=1, debug builds: the polygons crossing the view's sides
+ * on the GPU path too, its clipping theirs) */
+int NitroPort_Gx3dGpuSides;
+static int sGpuRun, sGpuRunOpen, sGpuLastWBuffer, sGpuStoreState;
+static uint32_t sGpuKeyAttr, sGpuKeyTex, sGpuKeyPltt, sGpuKeySerial;
+static unsigned sGpuRunFrom;   /* (sDiag.vertices where the run began: its length) */
+#define GPU_HIST 256u
+#define GPU_RUN_MIN 17u
+typedef struct GpuHist { uint32_t attr, tex, pltt; uint16_t last, cur; uint8_t used, gpu; } GpuHist;
+/* (the replay's: runs whose state was on the other path the time before) */
+uint32_t NitroPort_Gx3dGpuFlips;
+static GpuHist sGpuHist[GPU_HIST];
+/* (the [gx3d] line: runs and vertices on the GPU path and on the CPU's) */
+uint32_t NitroPort_Gx3dGpuStats[4];
+
+static NitroGx3dGpuSrc *sGpuStoreVerts;
+static uint16_t *sGpuStoreIndices;
+static NitroGx3dGpuDraw *sGpuStoreDraws;
+/* (the three scenes' arrays, made the first time it's needed; 0 when
+ * there's no memory: the GPU path stays off) */
+static void gpu_store_attach(void)
+{
+    unsigned i;
+    if(sGpuStoreState<=0)return;
+    for(i=0;i<3;i++){
+        sScenes[i].gpu_verts=sGpuStoreVerts+i*NITRO_GX3D_GPU_VERTS;
+        sScenes[i].gpu_indices=sGpuStoreIndices+i*NITRO_GX3D_GPU_INDICES;
+        sScenes[i].gpu_draws=sGpuStoreDraws+i*NITRO_GX3D_GPU_DRAWS;
+    }
+}
+static int gpu_store(void)
+{
+    if(sGpuStoreState)return sGpuStoreState>0;
+    sGpuStoreVerts=malloc(3u*NITRO_GX3D_GPU_VERTS*sizeof(*sGpuStoreVerts));
+    sGpuStoreIndices=malloc(3u*NITRO_GX3D_GPU_INDICES*sizeof(*sGpuStoreIndices));
+    sGpuStoreDraws=malloc(3u*NITRO_GX3D_GPU_DRAWS*sizeof(*sGpuStoreDraws));
+    if(!sGpuStoreVerts || !sGpuStoreIndices || !sGpuStoreDraws){
+        free(sGpuStoreVerts);free(sGpuStoreIndices);free(sGpuStoreDraws);
+        sGpuStoreVerts=NULL;sGpuStoreIndices=NULL;sGpuStoreDraws=NULL;
+        sGpuStoreState=-1;
+        NitroPort_Log("[gx3d] no memory for the GPU's own vertices: the CPU transforms them all");
+        return 0;
+    }
+    sGpuStoreState=1;
+    gpu_store_attach();
+    NitroPort_Log("[gx3d] the GPU transforms the long runs of plain opaque polygons (the field's map)");
+    return 1;
+}
+static inline void gpu_reset_scene(NitroGx3dScene *scene)
+{
+    scene->gpu_vcount=0;scene->gpu_icount=0;scene->gpu_dcount=0;scene->gpu_lost=0;
+}
+static int gpu_eligible(void)
+{
+    uint32_t a=s.attr,t=s.texparam;
+    unsigned alpha=(a>>16)&31u,mode=(a>>4)&3u,fmt=(t>>26)&7u,texgen=(t>>30)&3u;
+    if(!NitroPort_Gx3dGpuVertices || sGpuLastWBuffer || sShadowCapture || sInterp || sInterpWanted || sReplaying)
+        return 0;
+    if(alpha!=31u || fmt==1u || fmt==6u)return 0;   /* (translucent: the DS sorts those) */
+    return mode<=1u && texgen<=1u;
+}
+static GpuHist *gpu_hist(uint32_t attr,uint32_t tex,uint32_t pltt,int make)
+{
+    unsigned h=(attr*2654435761u^tex*40503u^pltt*9973u)>>24,k;
+    for(k=0;k<4;k++){
+        GpuHist *e=&sGpuHist[(h+k)&(GPU_HIST-1u)];
+        if(e->used && e->attr==attr && e->tex==tex && e->pltt==pltt)return e;
+    }
+    if(!make)return NULL;
+    for(k=0;k<4;k++){
+        GpuHist *e=&sGpuHist[(h+k)&(GPU_HIST-1u)];
+        if(!e->used || e->last==0xFFFFu){
+            e->used=1;e->attr=attr;e->tex=tex;e->pltt=pltt;e->last=0xFFFFu;e->cur=0xFFFFu;
+            return e;
+        }
+    }
+    return NULL;
+}
+/* (the geometry thread, at each SWAP_BUFFERS it works out) */
+static void gpu_scene_end(uint32_t swapParam)
+{
+    unsigned k;
+    if(sGpuRunOpen){
+        GpuHist *e=gpu_hist(sGpuKeyAttr,sGpuKeyTex,sGpuKeyPltt,1);
+        unsigned len=sDiag.vertices-sGpuRunFrom;
+        if(e && len<e->cur)e->cur=(uint16_t)(len<0xFFFEu?len:0xFFFEu);
+    }
+    for(k=0;k<GPU_HIST;k++){
+        sGpuHist[k].last=sGpuHist[k].cur;
+        sGpuHist[k].cur=0xFFFFu;
+    }
+    sGpuRunOpen=0;sGpuRun=0;
+    /* (a W-buffered scene: the CPU path's exact depths, port_gx3d_pica.c;
+     * the next scene all on the CPU path) */
+    sGpuLastWBuffer=(swapParam&2u)!=0;
+}
+/* (the vertex's run changed, or none was open: the one before noted for
+ * the history, the new one on the GPU path or not) */
+static __attribute__((noinline)) void gpu_run_change(void)
+{
+    if(sGpuRunOpen){
+        GpuHist *e=gpu_hist(sGpuKeyAttr,sGpuKeyTex,sGpuKeyPltt,1);
+        unsigned len=sDiag.vertices-sGpuRunFrom;
+        if(e && len<e->cur)e->cur=(uint16_t)(len<0xFFFEu?len:0xFFFEu);
+    }
+    /* (the matrix made now, on either path: its change the run's own) */
+    ensure_clip(&s);
+    sGpuRunOpen=1;
+    sGpuKeyAttr=s.attr;sGpuKeyTex=s.texparam;sGpuKeyPltt=s.plttbase;sGpuKeySerial=s.runSerial;
+    sGpuRunFrom=sDiag.vertices;
+    sGpuRun=0;
+    if(gpu_eligible()){
+        GpuHist *e=gpu_hist(s.attr,s.texparam,s.plttbase,0);
+        if(e && e->last!=0xFFFFu && e->last>=GPU_RUN_MIN && gpu_store())sGpuRun=1;
+        if(e){
+            if(e->gpu!=(uint8_t)(sGpuRun+1) && e->gpu)NitroPort_Gx3dGpuFlips++;
+            e->gpu=(uint8_t)(sGpuRun+1);
+        }
+    }
+    NitroPort_Gx3dGpuStats[sGpuRun?0:1]++;
+}
+/* (each vertex, while it's on: the same run, or a new one) */
+static inline __attribute__((always_inline)) void gpu_run_check(void)
+{
+    if(__builtin_expect(!sGpuRunOpen || s.clipDirty || s.runSerial!=sGpuKeySerial,0))gpu_run_change();
+}
+
+/* (the scene's side: the second stage, or the geometry thread without
+ * one) Each vertex's place in the scene's GPU vertices, by its slot in
+ * the ring: a strip's vertices once each in a draw. */
+static uint32_t sGpuTag=1, sGpuMapTag[VRING];
+static uint16_t sGpuMap[VRING];
+static int gpu_vertex_index(NitroGx3dScene *scene,NitroGx3dGpuDraw *d,const GeoVertex *p)
+{
+    NitroGx3dGpuSrc *v;
+    uint32_t slot=(uint32_t)(p-sVring);
+    int share=p>=sVring && slot<VRING;
+    if(share && sGpuMapTag[slot]==sGpuTag)return sGpuMap[slot];
+    if(scene->gpu_vcount>=NITRO_GX3D_GPU_VERTS)return -1;
+    v=&scene->gpu_verts[scene->gpu_vcount];
+    v->clip[0]=p->clip[0];v->clip[1]=p->clip[1];v->clip[2]=p->clip[2];v->clip[3]=p->clip[3];
+    v->color=p->color;
+    v->s=p->s;v->t=p->t;
+    d->vcount++;
+    NitroPort_Gx3dGpuStats[2]++;
+    if(share){sGpuMapTag[slot]=sGpuTag;sGpuMap[slot]=(uint16_t)scene->gpu_vcount;}
+    return (int)scene->gpu_vcount++;
+}
+/* A polygon of the GPU path into its scene: kind 0 a triangle p0 p1 p2,
+ * 1 a quad (p0 p1 p2 and p0 p2 p3, as stage_polygon stages it). */
+static void gpu_stage(unsigned kind,const GeoVertex *const *p,const PolyCtx *pc)
+{
+    NitroGx3dScene *scene=dest_scene();
+    NitroGx3dGpuDraw *d;
+    int i[4],k,nv=kind?4:3;
+    if(!scene->gpu_draws)return;
+    d=scene->gpu_dcount?&scene->gpu_draws[scene->gpu_dcount-1]:NULL;
+    if(!d || d->polygon_attr!=pc->attr || d->texture_param!=pc->texparam || d->palette_base!=pc->plttbase ||
+       d->viewport[0]!=pc->viewport[0] || d->viewport[1]!=pc->viewport[1] || d->viewport[2]!=pc->viewport[2] ||
+       d->viewport[3]!=pc->viewport[3]){
+        if(scene->gpu_dcount>=NITRO_GX3D_GPU_DRAWS){scene->gpu_lost++;return;}
+        d=&scene->gpu_draws[scene->gpu_dcount++];
+        memcpy(d->viewport,pc->viewport,sizeof(d->viewport));
+        d->polygon_attr=pc->attr;d->texture_param=pc->texparam;d->palette_base=pc->plttbase;
+        d->vfirst=scene->gpu_vcount;d->vcount=0;
+        d->ifirst=scene->gpu_icount;d->icount=0;
+        sGpuTag++;
+    }
+    if(scene->gpu_icount+(kind?6u:3u)>NITRO_GX3D_GPU_INDICES){scene->gpu_lost++;return;}
+    for(k=0;k<nv;k++){
+        i[k]=gpu_vertex_index(scene,d,p[k]);
+        if(i[k]<0){scene->gpu_lost++;return;}
+    }
+    {
+        uint16_t *o=&scene->gpu_indices[scene->gpu_icount];
+        o[0]=(uint16_t)i[0];o[1]=(uint16_t)i[1];o[2]=(uint16_t)i[2];
+        if(kind){o[3]=(uint16_t)i[0];o[4]=(uint16_t)i[2];o[5]=(uint16_t)i[3];}
+        scene->gpu_icount+=kind?6u:3u;
+        d->icount+=kind?6u:3u;
+    }
+}
+/* (the geometry thread) A polygon of the GPU path, in view and facing a
+ * side drawn (the CPU path's tests, made already): lit as the CPU path's
+ * would be, then to the scene, through the second stage when there's one.
+ * Its clipping, screen position, staging and the GPU build's vertices are
+ * the GPU's. */
+static void gpu_emit(unsigned kind,GeoVertex *p0,GeoVertex *p1,GeoVertex *p2,GeoVertex *p3)
+{
+    uint32_t attr=s.attr|s.stereoFlat;
+    if(!(p0->lit&p1->lit&p2->lit&(kind?p3->lit:1u))){
+        if(!(p0->outside&p1->outside&p2->outside)){light_vertex(p0);light_vertex(p1);light_vertex(p2);}
+        if(kind && !(p0->outside&p2->outside&p3->outside)){light_vertex(p0);light_vertex(p2);light_vertex(p3);}
+    }
+    if(sStageB){
+        PolyJob *j;
+        if(sJobWrite>=sJobLimit){
+            sJobLimit=__atomic_load_n(&sJobRead,__ATOMIC_ACQUIRE)+PJOBS;
+            if(sJobWrite>=sJobLimit){stageb_wait_for(sJobWrite-PJOBS+1u);sJobLimit=sJobWrite+1u;}
+        }
+        j=&sJobs[sJobWrite&(PJOBS-1u)];
+        j->p[0]=p0;j->p[1]=p1;j->p[2]=p2;j->p[3]=p3;
+        j->pc.attr=attr;j->pc.texparam=s.texparam;j->pc.plttbase=s.plttbase;
+        j->pc.front=sPolygonFront;
+        j->pc.viewport[0]=s.viewport[0];j->pc.viewport[1]=s.viewport[1];
+        j->pc.viewport[2]=s.viewport[2];j->pc.viewport[3]=s.viewport[3];
+        j->vmark=sVHead;
+        j->kind=(uint8_t)(4u+kind);j->newVertices=0;
+        __atomic_store_n(&sJobWrite,sJobWrite+1u,__ATOMIC_RELEASE);
+        if(__atomic_load_n(&sStageBSleeping,__ATOMIC_ACQUIRE) && sStageBWake)sStageBWake();
+        return;
+    }
+    {
+        const GeoVertex *p[4]={p0,p1,p2,p3};
+        PolyCtx pc;
+        pc.attr=attr;pc.texparam=s.texparam;pc.plttbase=s.plttbase;pc.front=sPolygonFront;
+        pc.viewport[0]=s.viewport[0];pc.viewport[1]=s.viewport[1];pc.viewport[2]=s.viewport[2];pc.viewport[3]=s.viewport[3];
+        gpu_stage(kind,p,&pc);
+    }
+}
+/* (submit_vertex) Whether the polygon is culled: the side it shows not
+ * drawn (add_screen_triangle's test, for the GPU path's polygons). */
+static inline int gpu_culled(void)
+{
+    unsigned mask=(s.attr>>6)&3u;
+    int front=sPolygonFront^cull_flip();
+    return !mask || !(mask&(front?2u:1u));
+}
+/* (submit_vertex) A polygon in view: the GPU path's, or the CPU path's. */
+static inline __attribute__((always_inline)) void emit_any(unsigned kind,GeoVertex *p0,GeoVertex *p1,GeoVertex *p2,GeoVertex *p3,unsigned newVertices)
+{
+    /* (the GPU path's: all of it inside the view. Not one that crosses its
+     * sides either: the PICA's clipping there interpolates the depth
+     * otherwise than the triangle's own (build_triangle's screen clamp),
+     * and such polygons flickered against those behind them at the
+     * screen's left edge, 2026-12-11) */
+    if(sGpuRun && !((p0->outside|p1->outside|p2->outside|(kind?p3->outside:0u))&(NitroPort_Gx3dGpuSides?0x30u:0x3Fu)) &&
+       p0->clip[3]>0 && p1->clip[3]>0 && p2->clip[3]>0 && (!kind || p3->clip[3]>0)){
+        if(!gpu_culled())gpu_emit(kind,p0,p1,p2,p3);
+        else sDiag.polygons++;
+        return;
+    }
+    emit_polygon(kind,p0,p1,p2,p3,newVertices);
+}
+
 static void submit_vertex(void)
 {
     GeoVertex *vp;
@@ -2500,6 +2780,8 @@ static void submit_vertex(void)
     /* Built where it's kept (no copying): a triangle strip's third and
      * later vertices go where the one before the last two was. */
     slot=(s.primitive==2 && n>=2)?3-s.stripOld-s.stripNew:s.primitive==3?((s.quadBase+n)&3):n;
+    /* (an Old 3DS: the run on the GPU path, or not) */
+    if(__builtin_expect(NitroPort_Gx3dGpuVertices!=0 || sGpuRun,0))gpu_run_check();
     /* (the ring only with the second stage: else the four places, as the
      * polygon being built never needs more) */
     vp=sVtx[slot]=sStageB?vring_next():&s.vertices[slot];
@@ -2559,7 +2841,7 @@ static void submit_vertex(void)
             if(!polygon_hidden(sVtx[0]->outside|sVtx[1]->outside|sVtx[2]->outside,
                                sVtx[0]->outside&sVtx[1]->outside&sVtx[2]->outside)){
                 sPolygonFront=polygon_front(sVtx[0],sVtx[1],sVtx[2]);
-                emit_polygon(0,sVtx[0],sVtx[1],sVtx[2],NULL,3);
+                emit_any(0,sVtx[0],sVtx[1],sVtx[2],NULL,3);
             }else sDiag.polygons++;
             n=0;
         }
@@ -2569,7 +2851,7 @@ static void submit_vertex(void)
             if(!polygon_hidden(sVtx[0]->outside|sVtx[1]->outside|sVtx[2]->outside|sVtx[3]->outside,
                                sVtx[0]->outside&sVtx[1]->outside&sVtx[2]->outside&sVtx[3]->outside)){
                 sPolygonFront=polygon_front(sVtx[0],sVtx[1],sVtx[2]);
-                emit_polygon(1,sVtx[0],sVtx[1],sVtx[2],sVtx[3],4);
+                emit_any(1,sVtx[0],sVtx[1],sVtx[2],sVtx[3],4);
             }else sDiag.polygons++;
             n=0;
         }
@@ -2590,7 +2872,7 @@ static void submit_vertex(void)
             if(!polygon_hidden(first->outside|second->outside|vp->outside,
                                first->outside&second->outside&vp->outside)){
                 sPolygonFront=polygon_front(first,second,vp);
-                emit_polygon(0,first,second,vp,NULL,n==2?3:1);
+                emit_any(0,first,second,vp,NULL,n==2?3:1);
             }else sDiag.polygons++;
             s.stripOld=s.stripNew;s.stripNew=slot;n++;
         }
@@ -2607,7 +2889,7 @@ static void submit_vertex(void)
                 sPolygonFront=polygon_front(v0,v1,v3);
                 /* (staged as v0 v1 v3, then v0 v3 v2) The first quad of a
                  * strip brings 4 vertices, later ones 2. */
-                emit_polygon(1,v0,v1,v3,v2,s.stripStarted?2:4);
+                emit_any(1,v0,v1,v3,v2,s.stripStarted?2:4);
             }else sDiag.polygons++;
             s.stripStarted=1;
             s.quadBase=(s.quadBase+2)&3;n=2;
@@ -3004,8 +3286,8 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
         sec_pop();
         break;
     case 0x29:s.pendingAttr=p[0];break;
-    case 0x2a:s.texparam=p[0];break;
-    case 0x2b:s.plttbase=p[0];break;
+    case 0x2a:if(s.texparam!=p[0]){s.texparam=p[0];s.runSerial++;}break;
+    case 0x2b:if(s.plttbase!=p[0]){s.plttbase=p[0];s.runSerial++;}break;
     case 0x30:settle_lighting();
         s.diffuse=p[0]&0x7FFF;s.ambient=(p[0]>>16)&0x7FFF;sLightCache.dirty=1;forget_normals();
         if(p[0]&(1u<<15))s.rgb=s.diffuse;
@@ -3037,15 +3319,17 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case 0x34:settle_lighting();memcpy(s.shininess,p,sizeof(s.shininess));forget_normals();break;
     case 0x40:settle_lighting();s.primitive=p[0]&3;s.nverts=0;s.inBegin=1;s.stripStarted=0;s.quadBase=0;
         if((s.attr^s.pendingAttr)&15u)forget_normals();   /* (its lights) */
+        if(s.attr!=s.pendingAttr)s.runSerial++;
         s.attr=s.pendingAttr;
         break;
     case 0x41:s.inBegin=0;s.nverts=0;break;
     case 0x50:{
         uint64_t ts;
+        gpu_scene_end(p[0]);
 #ifdef GX3D_CENSUS
         {
-            extern void Gx3dCensusScene(void);
-            Gx3dCensusScene();
+            extern void Gx3dCensusScene(uint32_t swapParam);
+            Gx3dCensusScene(p[0]);
         }
 #endif
         if(stageb_pipe()){
@@ -3107,12 +3391,12 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
             sSerial=serial;
             sScenes[sBuilding].count=0;
             sScenes[sBuilding].shadow_count=0;
-            sScenes[sBuilding].dropped=0;
+            sScenes[sBuilding].dropped=0;gpu_reset_scene(&sScenes[sBuilding]);
             NitroPort_Gx3dScenePublished();
         }else{
             /* Keep the newest image and reuse this building slot on the
              * exceptionally slow consumer path; never stall the game. */
-            scene->count=0;scene->shadow_count=0;scene->dropped++;
+            scene->count=0;scene->shadow_count=0;scene->dropped++;gpu_reset_scene(scene);
         }
         sShadowCapture=NitroPort_SunShadows() && shadow_store();
         interp_swap();
@@ -3518,7 +3802,7 @@ static inline __attribute__((always_inline)) void work_op(unsigned op,const uint
             stageb_drain();
             sScenes[sBuilding].count=0;
             sScenes[sBuilding].shadow_count=0;
-            sScenes[sBuilding].dropped=0;
+            sScenes[sBuilding].dropped=0;gpu_reset_scene(&sScenes[sBuilding]);
             s.frameVertices=0;s.framePolygons=0;
             __atomic_store_n(&sSwapsSkipped,sSwapsSkipped+1u,__ATOMIC_RELAXED);
             __atomic_store_n(&sSwapsDone,sSwapsDone+1u,__ATOMIC_RELEASE);
@@ -3998,10 +4282,10 @@ static void stageb_finish_scene(const SwapJob *j)
         sSerial=serial;
         sScenes[sBuilding].count=0;
         sScenes[sBuilding].shadow_count=0;
-        sScenes[sBuilding].dropped=0;
+        sScenes[sBuilding].dropped=0;gpu_reset_scene(&sScenes[sBuilding]);
         NitroPort_Gx3dScenePublished();
     }else{
-        scene->count=0;scene->shadow_count=0;scene->dropped++;
+        scene->count=0;scene->shadow_count=0;scene->dropped++;gpu_reset_scene(scene);
     }
     s.frameVertices=0;s.framePolygons=0;
     __atomic_store_n(&sSwapsDone,sSwapsDone+1u,__ATOMIC_RELEASE);
@@ -4026,7 +4310,7 @@ static void stageb_skip_scene(const SwapJob *j)
     if(j->skip!=2)sSameChain=0;
     sScenes[sBuilding].count=0;
     sScenes[sBuilding].shadow_count=0;
-    sScenes[sBuilding].dropped=0;
+    sScenes[sBuilding].dropped=0;gpu_reset_scene(&sScenes[sBuilding]);
     s.frameVertices=0;s.framePolygons=0;
     __atomic_store_n(&sSwapsSkipped,sSwapsSkipped+1u,__ATOMIC_RELAXED);
     __atomic_store_n(&sSwapsDone,sSwapsDone+1u,__ATOMIC_RELEASE);
@@ -4236,12 +4520,14 @@ void NitroPort_Gx3dReset(void)
     drain();
     memset(&s,0,sizeof(s));memset(sScenes,0,sizeof(sScenes));
     shadow_store_attach();
+    gpu_store_attach();
     memset(&sDec,0,sizeof(sDec));
     sLightCache.dirty=1;
     forget_normals();
     make_products();
     NitroPort_MailboxInit(&sMailbox);
     sBuilding=0;sDisplayed=1;sSerial=0;
+    sGpuRun=0;sGpuRunOpen=0;
     sRecCount[0]=sRecCount[1]=0;sRecBeforeValid=0;sMidOk[0]=sMidOk[1]=sMidOk[2]=0;sDest=NULL;sReplaying=0;
     sPrevMotionValid=0;
     identity(&s.proj);identity(&s.pos);identity(&s.vec);identity(&s.tex);

@@ -12,7 +12,7 @@ mkdir -p "$OUT"
     -fno-aggressive-loop-optimizations -fno-delete-null-pointer-checks -O2 -g -w \
     -fno-builtin -fno-tree-loop-distribute-patterns \
     -DSDK_ARM9 -DSDK_TS -DSDK_4M -DSDK_CODE_ARM -DSDK_FINALROM -DNNS_FINALROM -DSDK_PORT_3DS -DBLACK2 -D__3DS__ \
-    -DGX3D_REPLAY_BARE \
+    -DGX3D_REPLAY_BARE ${GX3D_CFLAGS} \
     -I"$ROOT/lib/nitro/include" -I"$ROOT/lib/twl/include" -I"$ROOT/lib/nnsys/include" \
     -I"$PORT/nitro/include" -I"$PORT/pak/include" -I"$PORT/build/3ds/gen" -idirafter "$ROOT/include" \
     -I"$PORT/nitro/src" \
@@ -29,7 +29,7 @@ mkdir -p "$OUT"
     -fno-aggressive-loop-optimizations -fno-delete-null-pointer-checks -O2 -g -w \
     -fno-builtin -fno-tree-loop-distribute-patterns -fbuiltin \
     -DSDK_ARM9 -DSDK_TS -DSDK_4M -DSDK_CODE_ARM -DSDK_FINALROM -DNNS_FINALROM -DSDK_PORT_3DS -DBLACK2 -D__3DS__ \
-    -DGX3D_REPLAY_BARE \
+    -DGX3D_REPLAY_BARE ${GX3D_CFLAGS} \
     -I"$ROOT/lib/nitro/include" -I"$ROOT/lib/twl/include" -I"$ROOT/lib/nnsys/include" \
     -I"$PORT/nitro/include" -I"$PORT/pak/include" -I"$PORT/build/3ds/gen" -idirafter "$ROOT/include" \
     -I"$PORT/nitro/src" \

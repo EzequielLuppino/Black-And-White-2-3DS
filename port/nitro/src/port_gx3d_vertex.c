@@ -638,6 +638,14 @@ size_t NitroPort_Gx3dBuildBatchesDepths(const NitroGx3dScene *scene,
                                                    order,scratch);
 }
 
+/* (an Old 3DS with the GPU path, main_3ds.c) The triangles' edges not moved
+ * out: the GPU path's polygons aren't (each vertex once, shared), and a
+ * decal of the CPU path's on one (a path on the ground, the same corners,
+ * POLYGON_ATTR's depth-equal test) had its depths from corners moved by a
+ * fraction of a pixel: it lost the test here and there, flickering as
+ * anything moved, 2026-12-11. The GPU's own drawing leaves no gap between
+ * triangles that share an edge. */
+volatile int NitroPort_Gx3dNoExpand;
 /* One triangle's three vertices into out (and their depths into depth,
  * when it isn't NULL): NitroPort_Gx3dBuildBatchesDepths's per-triangle
  * part, on whichever thread builds it (no statics written). */
@@ -680,7 +688,11 @@ static void build_triangle(const NitroGx3dScene *scene,const NitroGx3dTriangle *
             if(tri->v[k].y>y1)y1=tri->v[k].y;
         }
         inside=x0>=80 && x1<=65454 && y0>=80 && y1<=49070;
-        expand_fixed(tri->v,sx,sy,dx,dy);
+        if(NitroPort_Gx3dNoExpand){
+            for(k=0;k<3;k++)dx[k]=dy[k]=0.0f;
+        }else{
+            expand_fixed(tri->v,sx,sy,dx,dy);
+        }
         if(exact)have=invw_plane(tri,sx,sy,plane);
         for(k=0;k<3;k++){
             /* The PICA clips vertices past the screen's clip volume, and
@@ -953,3 +965,58 @@ size_t NitroPort_Gx3dBandRanges(const float *triLo, const float *triHi, const Ni
     return n;
 }
 
+
+/* floor(), to an int32 (saturated), without a library call
+ * (port_gx3d.c's floor_int). */
+static inline int32_t gpu_floor_int(float v)
+{
+    int32_t n;
+    if(v>=2147483520.0f)return INT32_MAX;
+    if(v<=-2147483648.0f)return INT32_MIN;
+    n=(int32_t)v;
+    return n-(v<(float)n);
+}
+/* (an Old 3DS: the GPU path's, docs/gpu-vertex-plan.md) A draw's vertices
+ * as the GPU gets them, into out (d->vcount of them), and their depths into
+ * depth (as NitroPort_Gx3dBuildBatchesDepths gives them, for
+ * normalize_depth), their range into lo..hi (widened): each vertex's
+ * screen position as port_gx3d.c's to_screen_into gives it (the draw's
+ * viewport), then put_vertex_toon, as the CPU path's triangle corners get
+ * them, without their edges moved out. The same functions, so a vertex's
+ * depth is the CPU path's to the bit, and a polygon of the CPU path on the
+ * same surface (a path on the ground) doesn't fight it. */
+void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene,const NitroGx3dGpuDraw *d,NitroGx3dGpuVertex *out,
+                                   float *depth,float *lo,float *hi)
+{
+    float itw=sInverseSize[(d->texture_param>>20)&7u],ith=sInverseSize[(d->texture_param>>23)&7u];
+    unsigned alpha=(d->polygon_attr>>16)&31u;
+    const NitroGx3dGpuSrc *src=scene->gpu_verts+d->vfirst;
+    float x0=(float)(d->viewport[0]&255),top=(float)((191-(d->viewport[3]&255))&255);
+    float width=(float)((d->viewport[2]-d->viewport[0]+1)&0x1FF);
+    float height=(float)((d->viewport[3]-d->viewport[1]+1)&0xFF);
+    float l=*lo,h=*hi;
+    uint32_t i;
+    color_tables();
+    for(i=0;i<d->vcount;i++){
+        NitroGx3dVertex v;
+        float inv,nz,w,dd;
+        v.clip[0]=src[i].clip[0];v.clip[1]=src[i].clip[1];v.clip[2]=src[i].clip[2];v.clip[3]=src[i].clip[3];
+        /* (to_screen_into's, every vertex here in front of the camera) */
+        inv=(v.clip[3]>0)?1.0f/(float)v.clip[3]:0.0f;
+        nz=(float)v.clip[2]*inv;
+        w=(float)v.clip[3];
+        v.x=gpu_floor_int((((float)v.clip[0]+w)*width/(2.0f*w))*256.0f+x0*256.0f+0.5f);
+        v.y=gpu_floor_int(((w-(float)v.clip[1])*height/(2.0f*w))*256.0f+top*256.0f+0.5f);
+        if(nz<-1.0f)nz=-1.0f;
+        if(nz>1.0f)nz=1.0f;
+        v.depth=(uint32_t)((nz+1.0f)*8388607.5f);
+        v.inv_w=inv;
+        v.s=src[i].s/16.0f;v.t=src[i].t/16.0f;
+        v.color=src[i].color;
+        dd=put_vertex_toon(&out[i],&v,scene->swap_param,alpha,itw,ith,v.x/256.0f,v.y/256.0f,NULL);
+        depth[i]=dd;
+        if(dd<l)l=dd;
+        if(dd>h)h=dd;
+    }
+    *lo=l;*hi=h;
+}

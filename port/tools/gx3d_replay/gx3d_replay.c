@@ -31,6 +31,35 @@ static float sDepths[NITRO_GX3D_PICA_MAX_VERTICES];
 static FILE *sDump;
 #endif
 static unsigned long sScenes, sTriangles, sBatchVertices;
+/* (the GPU path's, GX3D_GPUV=1: docs/gpu-vertex-plan.md) */
+static unsigned long sGpuDraws, sGpuVerts, sGpuIndices, sGpuLost;
+#ifdef GX3D_GPUV_CHECK
+/* (GX3D_GPUV_CHECK builds: the GPU path's float matrices against the CPU
+ * path's transform, the largest difference in clip units, and relative to
+ * the vertex's w) */
+static double sGpuvMaxAbs, sGpuvMaxRel;
+static unsigned long sGpuvChecked;
+void Gx3dGpuvCheck(const float *exact, const float *gpu)
+{
+    int i;
+    double w = exact[3] < 0 ? -exact[3] : exact[3];
+
+    for (i = 0; i < 4; i++) {
+        double d = (double)exact[i] - (double)gpu[i];
+
+        if (d < 0) {
+            d = -d;
+        }
+        if (d > sGpuvMaxAbs) {
+            sGpuvMaxAbs = d;
+        }
+        if (w > 64.0 && d / w > sGpuvMaxRel) {
+            sGpuvMaxRel = d / w;
+        }
+    }
+    sGpuvChecked++;
+}
+#endif
 
 static uint32_t fnv(uint32_t h, const void *data, size_t n)
 {
@@ -82,9 +111,35 @@ void NitroPort_Gx3dScenePublished(void)
                e.colors[2], e.colors[3], e.colors[4], e.colors[5], e.colors[6], e.colors[7], opaque, translucent, ids,
                (unsigned long long)seen);
     }
+    if (getenv("GX3D_COLORDUMP") != NULL) {
+        /* (each vertex's clip coordinates and colour, CPU path's triangles
+         * and the GPU path's vertices: one line each, for comparing two
+         * runs) */
+        static FILE *cd;
+        size_t t;
+        unsigned k;
+
+        if (cd == NULL) {
+            cd = fopen(getenv("GX3D_COLORDUMP"), "w");
+        }
+        for (t = 0; t < scene->count; t++) {
+            for (k = 0; k < 3; k++) {
+                const NitroGx3dVertex *v = &scene->triangles[t].v[k];
+                fprintf(cd, "%lu %d %d %d %d %04x\n", sScenes, v->clip[0], v->clip[1], v->clip[2], v->clip[3], v->color);
+            }
+        }
+        for (t = 0; t < scene->gpu_vcount; t++) {
+            const NitroGx3dGpuSrc *v = &scene->gpu_verts[t];
+            fprintf(cd, "%lu %d %d %d %d %04x\n", sScenes, v->clip[0], v->clip[1], v->clip[2], v->clip[3], v->color);
+        }
+    }
     sScenes++;
     sTriangles += scene->count;
     sBatchVertices += count;
+    sGpuDraws += scene->gpu_dcount;
+    sGpuVerts += scene->gpu_vcount;
+    sGpuIndices += scene->gpu_icount;
+    sGpuLost += scene->gpu_lost;
 #ifndef GX3D_REPLAY_BARE
     if (sDump != NULL) {
         uint32_t h = 2166136261u;
@@ -232,6 +287,9 @@ static void replay(const uint32_t *rec, size_t words, int loops, int threaded)
  * the scenes built. */
 unsigned long replay_entry(const uint32_t *rec, size_t words, int loops, int threaded)
 {
+#ifdef GX3D_REPLAY_GPUV
+    NitroPort_Gx3dGpuVertices = 1;
+#endif
     sStageBReplay = threaded > 1;
     replay(rec, words, loops, threaded);
     return sScenes;
@@ -263,6 +321,10 @@ int main(int argc, char **argv)
         extern void NitroPort_Gx3dTrace(unsigned n);
 
         NitroPort_Gx3dTrace((unsigned)atoi(getenv("GX3D_TRACE")));
+    }
+    /* GX3D_GPUV=1: the GPU path on (an Old 3DS's, NitroPort_Gx3dGpuVertices) */
+    if (getenv("GX3D_GPUV") != NULL && atoi(getenv("GX3D_GPUV")) != 0) {
+        NitroPort_Gx3dGpuVertices = 1;
     }
     for (a = 2; a < argc; a++) {
         if (strcmp(argv[a], "--dump") == 0 && a + 1 < argc) {
@@ -312,6 +374,24 @@ int main(int argc, char **argv)
 
         NitroPort_Gx3dThreadWork(NULL, NULL, NULL, &skipped);
         printf("vertices in hidden lists, not worked out: %.1f a scene\n", sScenes ? (double)skipped / sScenes : 0.0);
+    }
+    if (sGpuDraws != 0 || getenv("GX3D_GPUV") != NULL) {
+        extern uint32_t NitroPort_Gx3dGpuStats[4];
+
+        printf("GPU path: %.1f draws, %.1f vertices, %.1f indices a scene (%lu polygons lost); runs %u on it, %u not; "
+               "vertices %u on it\n",
+               sScenes ? (double)sGpuDraws / sScenes : 0.0, sScenes ? (double)sGpuVerts / sScenes : 0.0,
+               sScenes ? (double)sGpuIndices / sScenes : 0.0, sGpuLost, (unsigned)NitroPort_Gx3dGpuStats[0],
+               (unsigned)NitroPort_Gx3dGpuStats[1], (unsigned)NitroPort_Gx3dGpuStats[2]);
+        {
+            extern uint32_t NitroPort_Gx3dGpuFlips;
+            printf("GPU path: runs whose state went the other way the time before: %u\n",
+                   (unsigned)NitroPort_Gx3dGpuFlips);
+        }
+#ifdef GX3D_GPUV_CHECK
+        printf("GPU path check: %lu vertices, the float matrix off by %.3f clip units at most (%.2e of w)\n",
+               sGpuvChecked, sGpuvMaxAbs, sGpuvMaxRel);
+#endif
     }
     if (sBoxChecks != 0) {
         printf("box tests the console read: %lu, %lu of them different from the replay's\n", sBoxChecks, sBoxMismatches);
