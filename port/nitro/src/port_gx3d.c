@@ -2527,9 +2527,11 @@ static inline __attribute__((always_inline)) void emit_polygon(unsigned kind,Geo
  * clipping, the edges moved out, the staging and the drawing order. The
  * others (crossing the near or far plane) go the CPU path's way. */
 volatile int NitroPort_Gx3dGpuVertices;
-/* (PORT_GPU_SIDES=1, debug builds: the polygons crossing the view's sides
- * on the GPU path too, its clipping theirs) */
-int NitroPort_Gx3dGpuSides;
+/* The polygons crossing the view's sides on the GPU path too, the PICA's
+ * clipping theirs: no flicker or seam at the screen's edges on the console
+ * (2026-12-11; the flicker first blamed on it was the fragment state's
+ * cache). PORT_GPU_SIDES=0, debug builds: inside the view only. */
+int NitroPort_Gx3dGpuSides=1;
 static int sGpuRun, sGpuRunOpen, sGpuLastWBuffer, sGpuStoreState;
 static uint32_t sGpuKeyAttr, sGpuKeyTex, sGpuKeyPltt, sGpuKeySerial;
 static unsigned sGpuRunFrom;   /* (sDiag.vertices where the run began: its length) */

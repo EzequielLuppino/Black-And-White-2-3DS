@@ -1801,6 +1801,10 @@ static int O3dsMode(void);
 static void GxPlaceForScenes(void);
 /* (L+SELECT, debug builds: the GPU path turned off as the game runs) */
 static int sGpuPathUserOff;
+/* (an Old 3DS: the 3D's drawing thread above the game's, GpuThreadPlace;
+ * PORT_GPU_FIRST=0 or R+SELECT, debug builds: below it) */
+static int sGpuFirst;
+static void GpuThreadPlace(void);
 static int SubRedrawDue(void)
 {
     static int sEvery = -1;
@@ -4474,9 +4478,11 @@ void NitroPort_OnFrame(void)
             NitroPort_Log("[gpupath] L+SELECT: the GPU path %s", sGpuPathUserOff ? "off" : "on");
         }
         if ((held & KEY_R) && (down & KEY_SELECT)) {
-            NitroPort_PicaGpuTint = !NitroPort_PicaGpuTint;
-            NitroPort_Log("[gpupath] R+SELECT: its polygons %s", NitroPort_PicaGpuTint ? "tinted red" : "as they are");
+            sGpuFirst = !sGpuFirst;
+            GpuThreadPlace();
+            NitroPort_Log("[gpupath] R+SELECT: the 3D's drawing thread %s the game's", sGpuFirst ? "above" : "below");
         }
+        (void)NitroPort_PicaGpuTint;
         if (held & (KEY_L | KEY_R)) {
             held &= (u16)~KEY_SELECT;
         }
@@ -4656,7 +4662,8 @@ void NitroPort_OnFrame(void)
                     extern int NitroPort_Gx3dGpuSides;
 
                     NitroPort_Gx3dGpuSides = atoi(getenv("PORT_GPU_SIDES")) != 0;
-                    NitroPort_Log("[pokebw2] polygons crossing the view's sides on the GPU path too (PORT_GPU_SIDES)");
+                    NitroPort_Log("[pokebw2] polygons crossing the view's sides on the GPU path: %s (PORT_GPU_SIDES)",
+                                  NitroPort_Gx3dGpuSides ? "yes" : "no");
                 }
 #endif
                 NitroPort_Log("[pokebw2] the field's map transformed by the GPU itself: %s",
@@ -6109,11 +6116,24 @@ static void GxPlaceForScenes(void)
     sGxBelowNow = below;
     sBelowFrames = 0;
     svcSetThreadPriority(threadGetHandle(sGxThread), below ? sGxBasePriority + 1 : sGxBasePriority - 1);
-    if (sGpuThread != NULL) {
-        svcSetThreadPriority(threadGetHandle(sGpuThread), below ? sGxBasePriority + 2 : sGxBasePriority + 1);
-    }
+    GpuThreadPlace();
     NitroPort_Log("[gx3d] the geometry thread %s the game's (scenes every %s frame%s)", below ? "below" : "above",
                   NitroPort_Gx3dScenesEveryFrame() ? "" : "other", sAboveFor > 0 ? "; behind, a scene left out" : "");
+}
+
+/* The 3D's drawing thread's priority: below the geometry thread, whose
+ * scenes it draws (and so below the game's while that one is); or, with
+ * sGpuFirst (an Old 3DS), above both: there, the lowest on core 0, it had
+ * what the game and the geometry left, ~8% of the core, and drew 23% of
+ * the field's scenes, the game at 52 frames a second; above them, 98%, the
+ * game at 45, the walk much smoother (the user, Route 19, 2026-12-11). */
+static void GpuThreadPlace(void)
+{
+    if (sGpuThread == NULL || sGxBasePriority == 0) {
+        return;
+    }
+    svcSetThreadPriority(threadGetHandle(sGpuThread), sGpuFirst ? sGxBasePriority - 2
+                                                    : sGxBelowNow ? sGxBasePriority + 2 : sGxBasePriority + 1);
 }
 
 static void StartGeometryThread(s32 priority)
@@ -6345,8 +6365,24 @@ static void StartGpuThread(s32 priority)
 {
     int core = 0;
     /* (below the geometry thread, whose scenes it draws: with that one
-     * below the game's, one further down) */
-    s32 gpuPriority = priority + (sGxBelow ? 2 : 1);
+     * below the game's, one further down; or above both, GpuThreadPlace) */
+    s32 gpuPriority;
+
+    sGpuFirst = O3dsMode();
+#if PORT_DEBUG
+    if (getenv("PORT_GPU_FIRST") != NULL) {
+        sGpuFirst = atoi(getenv("PORT_GPU_FIRST")) != 0;
+    }
+#endif
+    gpuPriority = sGpuFirst ? priority - 2 : priority + (sGxBelow ? 2 : 1);
+    {
+        extern volatile int NitroPort_PicaGpuFirst;
+
+        NitroPort_PicaGpuFirst = sGpuFirst;   /* (its helper on core 1 kept low) */
+    }
+    if (sGpuFirst) {
+        NitroPort_Log("[gpu] the 3D's drawing thread above the game's (PORT_GPU_FIRST=0: below it)");
+    }
 
     if (!sGpuOn || sGxThread == NULL) {
         return;

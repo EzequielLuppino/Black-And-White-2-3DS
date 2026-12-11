@@ -1634,6 +1634,8 @@ static int sHelpO3dsPending;   /* (an Old 3DS: the helper on core 1, made at the
  * 134 ms for it each time, 78 times in a run, 2026-12-10; this one is below
  * the sound and the geometry's second stage, above engine B's drawing) */
 static s32 sHelpO3dsPrio=0x3F;
+/* (main_3ds.c: the 3D's drawing thread above the game's, an Old 3DS) */
+volatile int NitroPort_PicaGpuFirst;
 void NitroPort_PicaSetHelp1(int on)
 {
     __atomic_store_n(&sHelp1On,on!=0,__ATOMIC_RELAXED);
@@ -1803,7 +1805,10 @@ static void help_init(void)
         /* (made at the first scene, build_scene: core 1 isn't the
          * program's yet here, and the thread wasn't made) */
         svcGetThreadPriority(&prio,CUR_THREAD_HANDLE);
-        sHelpO3dsPrio=prio;
+        /* (with this thread above the game's, main_3ds.c's sGpuFirst, three
+         * below it: where it was, below the sound and the geometry's
+         * second stage on core 1) */
+        sHelpO3dsPrio=NitroPort_PicaGpuFirst && prio+3<=0x3F?prio+3:prio;
         sHelpO3dsPending=1;
         sHelp1Tried=1;
         return;
