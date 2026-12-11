@@ -2504,6 +2504,14 @@ static void submit_vertex(void)
      * polygon being built never needs more) */
     vp=sVtx[slot]=sStageB?vring_next():&s.vertices[slot];
     src[0]=s.coord[0];src[1]=s.coord[1];src[2]=s.coord[2];src[3]=4096;
+#ifdef GX3D_CENSUS
+    {
+        /* (the replay's census, gx3d_replay.c: what the GPU's own vertex
+         * transform could take; never in the 3DS program) */
+        extern void Gx3dCensusVertex(int matrixChanged,uint32_t attr,uint32_t texparam,uint32_t plttbase,int normal);
+        Gx3dCensusVertex(s.clipDirty,s.attr,s.texparam,s.plttbase,(s.attr&15u)!=0);
+    }
+#endif
     ensure_clip(&s);
     {
         /* transform() of the point (w = 1.0) through the clip matrix,
@@ -3034,6 +3042,12 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
     case 0x41:s.inBegin=0;s.nverts=0;break;
     case 0x50:{
         uint64_t ts;
+#ifdef GX3D_CENSUS
+        {
+            extern void Gx3dCensusScene(void);
+            Gx3dCensusScene();
+        }
+#endif
         if(stageb_pipe()){
             /* (the second stage finishes the scene, in its place after
              * its polygons; the geometry thread goes on with the next) */
