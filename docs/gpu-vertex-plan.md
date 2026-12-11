@@ -108,5 +108,29 @@ stays exact, and is the New 3DS's.
 
 ## Status
 
-- 2026-12-11: measured; census tool; this plan. Nothing of the GPU path
-  written yet.
+- 2026-12-11: measured; census tool; this plan.
+- 2026-12-11, what was built (44ba44c, ea7d89d), not the design above:
+  the GPU transforming object coordinates was measured first and saved
+  ~4%: the CPU path's cheap rejection (outcodes, facing) had kept most
+  polygons from the expensive steps, and the GPU path then lit and staged
+  every one. Built instead: the CPU still transforms every vertex and
+  rejects as before; a visible polygon of a long plain opaque run goes to
+  the GPU path with its clip coordinates, each vertex once, the 3D's
+  thread giving it the CPU path's own screen position and depth (the same
+  functions: no depth fight with the CPU path's decals), the PICA
+  clipping and drawing it from an index buffer. ~2/3 of a field scene's
+  triangles; battles barely (skinned).
+- On the console the GPU path alone changed nothing measurable: the 3D's
+  drawing thread, lowest on core 0, got ~8% of it and drew 23% of the
+  field's scenes. With it above the game's thread (ea7d89d) 98% are
+  drawn, the game at 45-49 frames a second on a route, 21-29 in a battle,
+  every scene drawn there too. The GPU path's savings now come out of the
+  game's frames.
+- Bugs found on the console: the fragment state's cache held the frame
+  before's (the GPU path's draws took whatever the presents left: whole
+  objects lighter and darker by scene); the fog cap's scan of the DS's
+  rows and the texture pre-pass now take the GPU path's draws too.
+- Next (the profiler, 2026-12-11): in a battle and a snowy town ~46-66%
+  of the game's thread is the port's own frame code, mostly engine A's 2D
+  (a partial redraw's setup as long as its lines); then the 3D commands'
+  handling (~15-25%).
