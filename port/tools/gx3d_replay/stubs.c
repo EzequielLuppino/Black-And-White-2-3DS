@@ -8,6 +8,8 @@
 
 unsigned char NitroPort_IoReg[0x2000] __attribute__((aligned(4)));
 int NitroPort_ReplayVerbose;
+/* (port_os.c's: the game's V-blanks, for NitroPort_Gx3dHalfRate, off here) */
+volatile uint32_t NitroPort_VBlankSerial;
 
 void NitroPort_Log(const char *fmt, ...)
 {

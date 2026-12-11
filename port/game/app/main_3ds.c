@@ -740,6 +740,22 @@ static void GxRecord(int type, const uint32_t *words, size_t count)
     }
 }
 
+/* (the buffer: 24 MB, or 8 or 4 when that isn't there: as an Old 3DS the
+ * heap had about 19 MB free in the field, and 30 frames of it take ~4) */
+static void GxRecAlloc(void)
+{
+    static const size_t kWords[] = {6u * 1024u * 1024u, 2u * 1024u * 1024u, 1024u * 1024u};
+    unsigned i;
+
+    for (i = 0; i < sizeof(kWords) / sizeof(kWords[0]) && sGxRec == NULL; i++) {
+        sGxRecCap = kWords[i];
+        sGxRec = malloc(sGxRecCap * 4);
+    }
+    if (sGxRec == NULL) {
+        NitroPort_Log("[gxrec] no memory for a recording");
+    }
+}
+
 static void GxRecordFrame(void)
 {
     extern unsigned char NitroPort_IoReg[];
@@ -755,8 +771,7 @@ static void GxRecordFrame(void)
         } else if (v != NULL) {
             sGxRecFrom = atol(v);
             sGxRecFrames = strchr(v, ',') != NULL ? atol(strchr(v, ',') + 1) : 60;
-            sGxRecCap = 6u * 1024u * 1024u;   /* words: 24 MB */
-            sGxRec = malloc(sGxRecCap * 4);
+            GxRecAlloc();
             if (sGxRec == NULL) {
                 sGxRecFrom = -1;
             }
@@ -779,13 +794,19 @@ static void GxRecordFrame(void)
 
         NitroPort_Gx3dSetRecorder(NULL);
         sGxRecState = 2;
-        f = fopen(DATA_DIR "/gxrec.bin", "wb");
-        if (f != NULL) {
-            fwrite(sGxRec, 4, sGxRecUsed, f);
-            fclose(f);
+        {
+            /* (named by its first frame: each L+R its own file) */
+            char path[96];
+
+            snprintf(path, sizeof(path), DATA_DIR "/gxrec-%ld.bin", sGxRecFrom);
+            f = fopen(path, "wb");
+            if (f != NULL) {
+                fwrite(sGxRec, 4, sGxRecUsed, f);
+                fclose(f);
+            }
+            NitroPort_Log("[gxrec] wrote %lu words to %s (%s)", (unsigned long)sGxRecUsed, path,
+                          sGxRecUsed + 1024 > sGxRecCap ? "full" : "complete");
         }
-        NitroPort_Log("[gxrec] wrote %lu words (%s)", (unsigned long)sGxRecUsed,
-                      sGxRecUsed + 1024 > sGxRecCap ? "full" : "complete");
         free(sGxRec);
         sGxRec = NULL;
     }
@@ -797,8 +818,7 @@ void Debug_GxRecordStart(long frames)
         GxRecordFrame();   /* (reads the switch) */
     }
     if (sGxRec == NULL) {
-        sGxRecCap = 6u * 1024u * 1024u;
-        sGxRec = malloc(sGxRecCap * 4);
+        GxRecAlloc();
     }
     if (sGxRec == NULL || sGxRecState == 1) {
         return;

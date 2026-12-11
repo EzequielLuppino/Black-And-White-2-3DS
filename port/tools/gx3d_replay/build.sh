@@ -15,7 +15,7 @@ gcc -std=gnu99 -fgnu89-inline -fno-strict-aliasing -fno-short-enums -fshort-wcha
     -I"$PORT/nitro/include" -I"$PORT/pak/include" -I"$PORT/build/host/gen" -idirafter "$ROOT/include" \
     -I"$PORT/nitro/src" \
     "$PORT/tools/gx3d_replay/gx3d_replay.c" "$PORT/tools/gx3d_replay/stubs.c" \
-    "$PORT/nitro/src/port_gx3d.c" "$PORT/nitro/src/port_gx3d_vertex.c" "$PORT/nitro/src/port_gx3d_mailbox.c" \
+    "$PORT/nitro/src/port_gx3d.c" "$PORT/nitro/src/port_gx3d_vertex.c" "$PORT/nitro/src/port_gx3d_mailbox.c" "$PORT/nitro/src/port_gx3d_edge.c" \
     ${GX3D_EXTRA_SRCS} \
     -lm -o "$OUT/gx3d_replay"
 echo "$OUT/gx3d_replay"

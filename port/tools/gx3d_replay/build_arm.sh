@@ -35,7 +35,7 @@ mkdir -p "$OUT"
     -I"$PORT/nitro/src" \
     -nostartfiles -Wl,-e,replay_entry -Wl,-Ttext=0x100000 -Wl,--gc-sections -ffunction-sections \
     "$PORT/tools/gx3d_replay/gx3d_replay.c" "$PORT/tools/gx3d_replay/stubs_bare.c" \
-    "$PORT/nitro/src/port_gx3d.c" "$PORT/nitro/src/port_gx3d_vertex.c" "$PORT/nitro/src/port_gx3d_mailbox.c" \
+    "$PORT/nitro/src/port_gx3d.c" "$PORT/nitro/src/port_gx3d_vertex.c" "$PORT/nitro/src/port_gx3d_mailbox.c" "$PORT/nitro/src/port_gx3d_edge.c" \
     "$OUT/msl_mem.o" "$OUT/mem_funcs.o" \
     -lm -lgcc -o "$OUT/gx3d_replay_arm.elf"
 echo "$OUT/gx3d_replay_arm.elf"
