@@ -807,8 +807,11 @@ size_t NitroPort_Gx3dBuildBatchesDepthsScratch(const NitroGx3dScene *scene,
  * vertices written to out (up to capacity). For finding where a heavy
  * scene's preparing goes on the console (port_gx3d_pica.c). */
 void NitroPort_Gx3dProfileBatches(const NitroGx3dScene *scene,NitroGx3dGpuVertex *out,size_t capacity,
-                                  uint64_t (*ticks)(void),uint64_t t[5])
+                                  uint64_t (*ticks)(void),uint64_t t[7])
 {
+    static NitroGx3dBatch pBatches[NITRO_GX3D_MAX_TRIANGLES];
+    static int32_t pAt[NITRO_GX3D_MAX_TRIANGLES];
+    static float pDepth[NITRO_GX3D_PICA_MAX_VERTICES];
     static uint16_t order[NITRO_GX3D_MAX_TRIANGLES],scratch[NITRO_GX3D_MAX_TRIANGLES];
     volatile uint32_t sink=0;
     uint64_t a;
@@ -851,6 +854,16 @@ void NitroPort_Gx3dProfileBatches(const NitroGx3dScene *scene,NitroGx3dGpuVertex
             (void)put_vertex(&out[count++],&tri->v[k],scene->swap_param,31u,itw,ith,tri->v[k].x/256.0f,tri->v[k].y/256.0f);
     }
     t[4]=ticks()-a;
+    {
+        size_t nb,tris=0;
+        unsigned lost;
+        a=ticks();
+        (void)NitroPort_Gx3dBuildPlan(scene,capacity,pBatches,NITRO_GX3D_MAX_TRIANGLES,&nb,&lost,order,scratch,pAt,&tris);
+        t[5]=ticks()-a;
+        a=ticks();
+        NitroPort_Gx3dBuildRange(scene,order,pAt,0,tris,out,pDepth,0);
+        t[6]=ticks()-a;
+    }
     (void)sink;
 }
 

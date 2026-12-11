@@ -5788,7 +5788,16 @@ static int pica_render(const NitroGx3dScene *scene, unsigned *dropped)
      * ([pprep]/[pprep2] lines). */
     static int sProfile=-1;
     static u64 sPrT0,sPrT1,sPrT2,sPrT3,sPrTb,sPrTn;
-    if(sProfile<0)sProfile=getenv("PORT_GPU_PROFILE")!=NULL;
+    /* (the profiled scene at the highest priority: its own, to go back to;
+     * put back here too, should a scene end before the [pprep2] line) */
+    static s32 sProfPrio;
+    static int sProfBoosted;
+    if(sProfBoosted){
+        svcSetThreadPriority(CUR_THREAD_HANDLE,sProfPrio);
+        sProfBoosted=0;
+    }
+    /* (=0 turns it off: it was on whenever the line was there, =0 too) */
+    if(sProfile<0)sProfile=getenv("PORT_GPU_PROFILE")!=NULL && atoi(getenv("PORT_GPU_PROFILE"))!=0;
     if(dropped)*dropped=scene ? scene->dropped : 0;
     if(!scene)return -1;
     if((sLogged++&0x3Fu)==0){
@@ -5959,14 +5968,27 @@ static int pica_render(const NitroGx3dScene *scene, unsigned *dropped)
     sFrame++;
     {
         if(sProfile && (sFrame&63u)==0){
-            uint64_t t[5];
+            uint64_t t[7];
+            const u64 us=SYSCLOCK_ARM11/1000000;
 
+            /* (this scene's preparing, up to the [pprep2] line, at the
+             * program's highest priority: on its own CPU time, not the
+             * waits behind the game's and the geometry's threads that its
+             * own priority has it in, which made a step 1.5 ms one scene
+             * and 83 the next as an Old 3DS, 2026-12-11) */
+            if(!sProfBoosted && R_SUCCEEDED(svcGetThreadPriority(&sProfPrio,CUR_THREAD_HANDLE)) &&
+               R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE,0x18)))
+                sProfBoosted=1;
             NitroPort_Gx3dProfileBatches(scene,sVertices[slot],NITRO_GX3D_PICA_MAX_VERTICES,
                                          svcGetSystemTick,t);
-            NitroPort_Log("[pprep] %u tris: order %.2f ms, states %.2f, sprites %.2f, edges %.2f, vertices %.2f",
-                          (unsigned)scene->count,(double)t[0]*1000.0/SYSCLOCK_ARM11,
-                          (double)t[1]*1000.0/SYSCLOCK_ARM11,(double)t[2]*1000.0/SYSCLOCK_ARM11,
-                          (double)t[3]*1000.0/SYSCLOCK_ARM11,(double)t[4]*1000.0/SYSCLOCK_ARM11);
+            /* (integers: a double first in a log line prints garbage on a
+             * stack 4 mod 8) */
+            NitroPort_Log("[pprep] %u tris, us: order %lu, states %lu, sprites %lu, edges %lu, vertices %lu; "
+                          "plan %lu, the whole build here %lu (%s)",
+                          (unsigned)scene->count,(unsigned long)(t[0]/us),(unsigned long)(t[1]/us),
+                          (unsigned long)(t[2]/us),(unsigned long)(t[3]/us),(unsigned long)(t[4]/us),
+                          (unsigned long)(t[5]/us),(unsigned long)(t[6]/us),
+                          sProfBoosted?"at the highest priority":"at its own priority");
         }
     }
     sPrT0=svcGetSystemTick();
@@ -6569,6 +6591,10 @@ prepared:
                       (unsigned long)((sPrT1-sPrTn)/us),(unsigned long)((sPrT2-sPrT1)/us),
                       (unsigned long)((sPrT3-sPrT2)/us),nbatches,(unsigned long)(sBatchTex/us),
                       (unsigned long)(sBatchState/us),(unsigned long)(sBatchDraw/us));
+    }
+    if(sProfBoosted){
+        svcSetThreadPriority(CUR_THREAD_HANDLE,sProfPrio);
+        sProfBoosted=0;
     }
     if((sFrame&63u)==0){
         sBatchTex=sBatchState=sBatchDraw=0;
