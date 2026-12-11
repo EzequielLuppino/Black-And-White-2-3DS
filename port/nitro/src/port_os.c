@@ -180,6 +180,9 @@ void NitroPort_HBlankLines(void)
 /* The V-blanks so far (StartVBlank), and the one whose lines were last
  * worked out (NitroPort_HBlankLinesOnce). */
 static u32 sVBlanks, sLinesVBlank = 0xFFFFFFFFu;
+/* (the same count, for port_gx3d.c's NitroPort_Gx3dHalfRate: the game's
+ * frames, one a V-blank raised) */
+volatile u32 NitroPort_VBlankSerial;
 
 BOOL NitroPort_LineRegsActive(void)
 {
@@ -225,6 +228,7 @@ static void StartVBlank(void)
     (*(vu32 *)HW_VBLANK_COUNT_BUF)++;
     OSi_PortCpsr |= 0x80;
     sVBlanks++;
+    NitroPort_VBlankSerial = sVBlanks;
     NitroPort_VBlankStarts();
     NitroPort_VCountReadFrame();
     NitroPort_GxRefresh();

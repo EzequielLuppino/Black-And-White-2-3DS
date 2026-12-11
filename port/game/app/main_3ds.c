@@ -1377,6 +1377,19 @@ static void Probe_Log(unsigned frames)
             sLastWait = wait;
             sLastDrains = drains;
             sLastDrainMicros = drainMicros;
+            {
+                /* (an Old 3DS: scenes left out as a frame after one drawn) */
+                extern int NitroPort_Gx3dHalfRate;
+                extern uint32_t NitroPort_Gx3dHalfRateLeftOut(void);
+                static uint32_t sLastHalf;
+                uint32_t half = NitroPort_Gx3dHalfRateLeftOut();
+
+                if (NitroPort_Gx3dHalfRate) {
+                    NitroPort_Log("[gx3dhalf] scenes left out as a frame after one drawn: %lu in these 60 frames",
+                                  (unsigned long)(half - sLastHalf));
+                }
+                sLastHalf = half;
+            }
         }
     }
 }
@@ -1765,6 +1778,7 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
  * times a second (2026-12-09); every 6th: walking in the field smoother,
  * the 2D 9.3 to 7.6 ms a frame. A change waits for the next one due. */
 static int O3dsMode(void);
+static void GxPlaceForScenes(void);
 static int SubRedrawDue(void)
 {
     static int sEvery = -1;
@@ -3478,6 +3492,30 @@ static void DisplayFrame(u64 perfT0)
 #if PORT_DEBUG
         PROBE_BEGIN(3);
 #endif
+        /* (no display thread, an Old 3DS: engine A drawn from a copy of
+         * its state taken now, as the display thread's is, rather than
+         * from the live registers: only from a copy can a picture whose
+         * sprites alone moved be drawn on their lines alone. Live, Floccesy
+         * Town's few drifting sprites had all of it drawn again every other
+         * frame, 27 ms each, the town at 25 frames a second, 2026-12-11.
+         * PORT_MAIN2D_SNAPSHOT=0, debug builds: live.) */
+        static int sMainSnap = -1;
+        int mainDue;
+
+        if (sMainSnap < 0) {
+            sMainSnap = sDisplayThread == NULL;
+#if PORT_DEBUG
+            if (getenv("PORT_MAIN2D_SNAPSHOT") != NULL) {
+                sMainSnap = sMainSnap && atoi(getenv("PORT_MAIN2D_SNAPSHOT")) != 0;
+            }
+#endif
+            sSplit[0].snapshot = sMainSnap;
+            NitroPort_Log("[display] engine A drawn from %s", sMainSnap ? "a copy of its state" : "the live registers");
+        }
+        mainDue = MainRedrawDue();
+        if (mainDue && sMainSnap) {
+            NitroPort_Render2DTakeState(0);
+        }
         /* (not on an encounter effect's first frame either: the effect
          * turns the wider view off only in WideDecide, later in the frame,
          * and that frame's picture showed the DS's narrower one with the
@@ -3498,7 +3536,7 @@ static void DisplayFrame(u64 perfT0)
              * text box's right end showed on the left) */
             memset(sSplit[0].clip, 2, sizeof(sSplit[0].clip));   /* (2: the BGs in front of the 3D) */
             u64 mainT0 = svcGetSystemTick();
-            int mainDrew = MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0]);
+            int mainDrew = mainDue && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0]);
 
             MainRedrawNote(mainT0, mainDrew);
             if (mainDrew) {
@@ -3519,7 +3557,7 @@ static void DisplayFrame(u64 perfT0)
             sSplit[0].overAlpha = sOverAlpha[0];
         } else {
             u64 mainT0 = svcGetSystemTick();
-            int mainDrew = MainRedrawDue() && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0]);
+            int mainDrew = mainDue && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0]);
 
             MainRedrawNote(mainT0, mainDrew);
             if (mainDrew) {
@@ -4382,6 +4420,7 @@ void NitroPort_OnFrame(void)
     /* The stall pump's clock: this frame's stamp. */
     NITRO_WHERE(0, "game: frame hook: NitroPort_NoteFrame");
     NitroPort_NoteFrame();
+    GxPlaceForScenes();
 #if PORT_DEBUG
     NITRO_WHERE(0, "game: frame hook: Perf_Pre");
     Perf_Pre(svcGetSystemTick(), 1);
@@ -5942,6 +5981,65 @@ static void StartPrefetch(s32 priority)
     NitroPort_Log("[pak] the sound archive's reads are read ahead (32 KB)");
 }
 
+/* (StartGeometryThread: the geometry thread below the game's, an Old 3DS;
+ * sGxBelowNow: as it is now, GxPlaceForScenes) */
+static int sGxBelow, sGxBelowNow;
+static s32 sGxBasePriority;
+static Thread sGpuThread;
+
+/* (the frame hook, an Old 3DS) The geometry thread below the game's while
+ * the game makes a scene every other frame (the field), above it while it
+ * makes one every frame (a battle): there the game reads matrices back 8
+ * times a frame (its skinning), each waiting for the geometry to catch up,
+ * 575 ms of waits in 60 frames with it below, and the 3D's drawing thread,
+ * below both, hardly ran: the battle's 3D a picture every few seconds
+ * (2026-12-11). With it above, a battle as it was. */
+/* (and above it for 2 s after a scene was left out for its being behind:
+ * below the game's, it got no time at all in Floccesy Town, whose drifting
+ * sprites had engine A drawn again every other frame, 27 ms each, and the
+ * 3D stayed frozen until the player left, 2026-12-11) */
+static void GxPlaceForScenes(void)
+{
+    extern int NitroPort_Gx3dScenesEveryFrame(void);
+    extern uint32_t NitroPort_Gx3dBehindLeftOut(void);
+    static uint32_t sLastBehind;
+    static unsigned sAboveFor, sHold = 120, sBelowFrames;
+    uint32_t behind;
+    int below;
+
+    if (!sGxBelow || sGxThread == NULL) {
+        return;
+    }
+    behind = NitroPort_Gx3dBehindLeftOut();
+    if (behind != sLastBehind) {
+        sLastBehind = behind;
+        /* (behind again soon after it went back below: twice as long
+         * above, up to a minute, rather than a hitch every 2 s; 10 s below
+         * without it, back to 2 s) */
+        if (sGxBelowNow && sBelowFrames < 600 && sHold < 3600) {
+            sHold *= 2;
+        }
+        sAboveFor = sHold;
+    } else if (sAboveFor > 0) {
+        sAboveFor--;
+    }
+    if (sGxBelowNow && ++sBelowFrames >= 600) {
+        sHold = 120;
+    }
+    below = !NitroPort_Gx3dScenesEveryFrame() && sAboveFor == 0;
+    if (below == sGxBelowNow) {
+        return;
+    }
+    sGxBelowNow = below;
+    sBelowFrames = 0;
+    svcSetThreadPriority(threadGetHandle(sGxThread), below ? sGxBasePriority + 1 : sGxBasePriority - 1);
+    if (sGpuThread != NULL) {
+        svcSetThreadPriority(threadGetHandle(sGpuThread), below ? sGxBasePriority + 2 : sGxBasePriority + 1);
+    }
+    NitroPort_Log("[gx3d] the geometry thread %s the game's (scenes every %s frame%s)", below ? "below" : "above",
+                  NitroPort_Gx3dScenesEveryFrame() ? "" : "other", sAboveFor > 0 ? "; behind, a scene left out" : "");
+}
+
 static void StartGeometryThread(s32 priority)
 {
     NitroGx3dThreadOps ops;
@@ -5976,6 +6074,32 @@ static void StartGeometryThread(s32 priority)
 #endif
     sGxRunning = 1;
     NitroPort_Gx3dStartThread(&ops);
+    {
+        /* An Old 3DS: below the game's thread, which it shares core 0 with.
+         * Above it, it worked out each scene (about 15 ms in the field) in
+         * the frame the game made it in: that frame took 24-33 ms, the next
+         * under 8, the pictures came unevenly and every few seconds the two
+         * ran past two V-blanks, the walk hitching (2026-12-11). Below it,
+         * it works in the game's waits for the V-blank, the game's frames
+         * even, the 3D a frame later; and the game still waits for it where
+         * it must (room in the ring, a read-back). PORT_GX3D_BELOW=0, debug
+         * builds: above it, as on a New 3DS. */
+        int below = O3dsMode();
+
+#if PORT_DEBUG
+        if (getenv("PORT_GX3D_BELOW") != NULL) {
+            below = atoi(getenv("PORT_GX3D_BELOW")) != 0;
+        }
+#endif
+        sGxBelow = below;
+        sGxBasePriority = priority;
+        sGxBelowNow = below;
+        if (below) {
+            priority += 2;   /* (the thread at the game's + 1; the 3D's drawing one below it, StartGpuThread) */
+        }
+        NitroPort_Log("[gx3d] the geometry thread %s the game's%s", below ? "below" : "above",
+                      below ? " while scenes come every other frame (a battle's every frame: above)" : "");
+    }
     if (getenv("PORT_GX3D_CORE") != NULL) {
         int want = atoi(getenv("PORT_GX3D_CORE"));
 
@@ -6009,8 +6133,7 @@ static void StartGeometryThread(s32 priority)
  * each scene: on core 0 below the game's priority, it takes the time the
  * game's thread spends waiting for the display thread. PORT_GPU_THREAD=0
  * keeps it on the geometry thread; PORT_GPU_THREAD_CORE=N chooses the core
- * (debug builds). */
-static Thread sGpuThread;
+ * (debug builds). (sGpuThread: declared above, GxPlaceForScenes) */
 /* (sGpuDraws, above: the scenes the 3D's thread drew, for [probe]) */
 
 static void GpuSceneHook(void)
@@ -6145,7 +6268,9 @@ static void GpuHangWatch(void)
 static void StartGpuThread(s32 priority)
 {
     int core = 0;
-    s32 gpuPriority = priority + 1;
+    /* (below the geometry thread, whose scenes it draws: with that one
+     * below the game's, one further down) */
+    s32 gpuPriority = priority + (sGxBelow ? 2 : 1);
 
     if (!sGpuOn || sGxThread == NULL) {
         return;
@@ -6568,6 +6693,21 @@ int main(int argc, char **argv)
          * profiler's, 2026-12-10) */
         if (O3dsMode()) {
             sInterpOption = 0;
+        }
+        {
+            /* (an Old 3DS: a battle's scene every frame, every other one
+             * left out, port_gx3d.c's NitroPort_Gx3dHalfRate; PORT_GX3D_HALF
+             * says otherwise, debug builds) */
+            extern int NitroPort_Gx3dHalfRate;
+
+            NitroPort_Gx3dHalfRate = O3dsMode();
+#if PORT_DEBUG
+            if (getenv("PORT_GX3D_HALF") != NULL) {
+                NitroPort_Gx3dHalfRate = atoi(getenv("PORT_GX3D_HALF")) != 0;
+            }
+#endif
+            NitroPort_Log("[pokebw2] scenes a frame apart: %s", NitroPort_Gx3dHalfRate
+                          ? "every other one left out (PORT_GX3D_HALF=0: all drawn)" : "all drawn");
         }
 #if PORT_DEBUG
         if (getenv("PORT_INTERP") != NULL) {

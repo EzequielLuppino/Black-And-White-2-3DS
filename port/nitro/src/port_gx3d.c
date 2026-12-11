@@ -3289,9 +3289,46 @@ static void swap_noted(void)
  * next scene is to be left out. */
 void NitroPort_Gx3dSetView(int screenWidth,int screenHeight);
 static volatile int sWideWant=256;   /* (NitroPort_Gx3dRequestWideView: applied between scenes) */
+/* (an Old 3DS, NitroPort_Gx3dHalfRate) Scenes made a frame apart, as a
+ * battle's are: every other one left out, its 3D at 30 a second as the
+ * field's already is (the field makes one every other frame, untouched).
+ * There each scene took the geometry and the 3D's drawing most of a frame
+ * on core 0, and every frame was late: the game at 30 frames a second, half
+ * its speed. A scene left out costs about a third of one drawn. The game's
+ * frames are counted by its V-blanks (NitroPort_VBlankSerial), not by the
+ * clock, so a slow frame doesn't change what is a frame apart.
+ * PORT_GX3D_HALF=0 (debug builds): off. */
+int NitroPort_Gx3dHalfRate;
+extern volatile uint32_t NitroPort_VBlankSerial;
+static uint32_t sHalfLastVBlank,sHalfLeftOut;
+uint32_t NitroPort_Gx3dHalfRateLeftOut(void)
+{
+    return sHalfLeftOut;   /* (the game's thread's own) */
+}
+/* Whether the game makes a scene every frame (a battle) or every other
+ * (the field), once eight in a row have said so: main_3ds.c puts an Old
+ * 3DS's geometry thread above or below the game's by it. */
+static unsigned sFrameApartRun,sTwoApartRun;
+static int sEveryFrame;
+int NitroPort_Gx3dScenesEveryFrame(void)
+{
+    return sEveryFrame;
+}
+/* Scenes left out because the thread was behind (not as the same, nor by
+ * NitroPort_Gx3dHalfRate): main_3ds.c puts an Old 3DS's geometry thread
+ * back above the game's for a while when this moves (below it, the game's
+ * thread kept core 0 to itself in a town whose 2D was drawn again every
+ * other frame, and the thread never caught up: every scene left out, the
+ * 3D frozen for minutes, 2026-12-11). */
+static uint32_t sBehindLeftOut;
+uint32_t NitroPort_Gx3dBehindLeftOut(void)
+{
+    return sBehindLeftOut;   /* (the game's thread's own) */
+}
 static void swap_queued(void)
 {
     uint32_t behind;
+    int thisLeftOut=sSkipScene;   /* (this scene's, decided at the one before) */
     sSwapsQueued++;
     {
         /* (the wanted width from the next scene on: a scene is all one view) */
@@ -3302,11 +3339,28 @@ static void swap_queued(void)
     behind=sSwapsQueued-__atomic_load_n(&sSwapsDone,__ATOMIC_ACQUIRE);
     /* Still working on the scene before this one: leave out the next. */
     sSkipScene=behind>=(unsigned)NitroPort_Gx3dSkipBehind && !sOps.keep_every_scene;
+    if(sSkipScene)sBehindLeftOut++;
     /* The same as the one before, in a battle's start: the next too. */
     sSameScene=sHashScenes && sSceneHash==sLastSceneHash;
     if(sSameScene && !sSkipScene && !sOps.keep_every_scene){
         sSkipScene=1;
         sSameLeftOut++;
+    }
+    {
+        uint32_t vb=NitroPort_VBlankSerial;
+        int nextFrame=vb-sHalfLastVBlank<=1u;   /* (this one a frame after the one before) */
+        sHalfLastVBlank=vb;
+        if(nextFrame){
+            sTwoApartRun=0;
+            if(++sFrameApartRun>=8u){sFrameApartRun=8u;sEveryFrame=1;}
+        }else{
+            sFrameApartRun=0;
+            if(++sTwoApartRun>=8u){sTwoApartRun=8u;sEveryFrame=0;}
+        }
+        if(NitroPort_Gx3dHalfRate && nextFrame && !thisLeftOut && !sSkipScene && !sOps.keep_every_scene){
+            sSkipScene=1;
+            sHalfLeftOut++;
+        }
     }
     /* (left out, and the same as the one before: whatever the reason) */
     sSkipSame=sSkipScene && sSameScene;
