@@ -17,7 +17,7 @@ import sys
 from collections import Counter
 
 from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UcError
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UcError
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_LR,
                                UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC,
                                UC_CPU_ARM_1176)
@@ -44,6 +44,9 @@ def main():
     ap.add_argument("--per", type=int, default=0, help="divide by this instead of the return value")
     ap.add_argument("--blocks", type=int, default=0, help="also the N hottest blocks, with source lines")
     ap.add_argument("--callers", default="", help="comma list of functions: count their calls (and bytes, r2) by caller")
+    ap.add_argument("--cache", action="store_true",
+                    help="also an L1 data cache as the Old 3DS's ARM11 (16 KB, 4 ways, 32-byte lines, LRU; reads "
+                         "allocate, writes don't), its misses by function")
     a = ap.parse_args()
 
     rec = open(a.rec, "rb").read()
@@ -104,6 +107,35 @@ def main():
             calls[(watch[address], caller)] += 1
             nbytes[(watch[address], caller)] += uc_.reg_read(UC_ARM_REG_R2)
 
+    cur = [0]
+    rmiss = Counter()
+    wmiss = Counter()
+    nacc = [0]
+    if a.cache:
+        SETS = 128
+        tags = [[] for _ in range(SETS)]   # (most recent last)
+
+        def on_block(uc_, address, size, user, _ob=on_block):
+            cur[0] = address
+            _ob(uc_, address, size, user)
+
+        def on_mem(uc_, access, address, size, value, user):
+            nacc[0] += 1
+            line = address >> 5
+            st = tags[line & (SETS - 1)]
+            if line in st:
+                if st[-1] != line:
+                    st.remove(line)
+                    st.append(line)
+                return
+            if access == 16:   # UC_MEM_READ
+                rmiss[cur[0]] += 1
+                st.append(line)
+                if len(st) > 4:
+                    del st[0]
+            else:
+                wmiss[cur[0]] += 1
+        uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_mem, begin=0x100000, end=0x1FFFFFFF)
     uc.hook_add(UC_HOOK_BLOCK, on_block)
     uc.reg_write(UC_ARM_REG_R0, REC_BASE)
     uc.reg_write(UC_ARM_REG_R1, words if a.r1 is None else a.r1)
@@ -132,6 +164,16 @@ def main():
           % (scenes, total / per / 1e6, total / per / 268111.856))
     for name, n in byfunc.most_common(a.top):
         print("%6.2f%% %9.0f/scene  %s" % (100.0 * n / total, n / per, name))
+    if a.cache:
+        rf, wf = Counter(), Counter()
+        for addr, n in rmiss.items():
+            rf[fname(addr)] += n
+        for addr, n in wmiss.items():
+            wf[fname(addr)] += n
+        tr, tw = sum(rf.values()), sum(wf.values())
+        print("L1D: %.0f accesses, %.0f read misses, %.0f write misses a scene" % (nacc[0] / per, tr / per, tw / per))
+        for name, n in rf.most_common(a.top):
+            print("  read misses %8.0f/scene  write misses %8.0f/scene  %s" % (n / per, wf[name] / per, name))
     if a.blocks:
         import subprocess
         hot = sorted(((n * (sz // 4), ad, sz) for (ad, sz), n in blocks.items()), reverse=True)[:a.blocks]

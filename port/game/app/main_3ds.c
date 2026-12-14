@@ -1103,7 +1103,7 @@ static void Probe_Log(unsigned frames)
         extern unsigned NitroPort_Render2DPartial[2];
 
         {
-            extern uint64_t NitroPort_Render2DStage[6];
+            extern uint64_t NitroPort_Render2DStage[8];
             static const char *const kStage[5] = {"setup", "sprites", "front of the 3D", "blends", "lines"};
             char st[200];
             size_t at = 0;
@@ -3526,6 +3526,7 @@ static void DisplayFrame(u64 perfT0)
          * frame, 27 ms each, the town at 25 frames a second, 2026-12-11.
          * PORT_MAIN2D_SNAPSHOT=0, debug builds: live.) */
         static int sMainSnap = -1;
+        static int sWideCopiedAll;   /* (the wide canvas's last picture copied whole into sUnder[0] etc.) */
         int mainDue;
 
         if (sMainSnap < 0) {
@@ -3566,14 +3567,62 @@ static void DisplayFrame(u64 perfT0)
 
             MainRedrawNote(mainT0, mainDrew);
             if (mainDrew) {
-                int y;
+                int y, lo = 0, hi = -1;
+                const uint8_t *mask = NULL;
 
                 sOverSerial++;
-                for (y = 0; y < SCREEN_H; y++) {
+                /* (the lines the renderer changed alone, after a copy of
+                 * them all: the town's snow drew ~40 of the 192 lines, all
+                 * 192 copied each time, 2026-12-14) */
+                extern volatile int NitroPort_Render2DFast;
+
+                if (NitroPort_Render2DFast && sWideCopiedAll && sSplit[0].top == 0) {
+                    NitroPort_Render2DLastLines(0, &lo, &hi, &mask);
+                }
+                if (hi < 0 || hi > SCREEN_H) {
+                    lo = 0;
+                    hi = SCREEN_H;
+                    mask = NULL;
+                }
+                for (y = lo; y < hi; y++) {
+                    if (mask != NULL && !mask[y]) {
+                        continue;
+                    }
                     memcpy(sUnder[0] + y * SCREEN_W, sUnderWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X, SCREEN_W * 2);
                     memcpy(sOver[0] + y * SCREEN_W, sOverWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X, SCREEN_W * 2);
                     memcpy(sOverAlpha[0] + y * SCREEN_W, sOverAlphaWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X, SCREEN_W);
                 }
+                sWideCopiedAll = 1;
+#if PORT_DEBUG
+                {
+                    /* (PORT_WIDECOPY_CHECK=1: the copies compared whole with
+                     * the canvas, the [widecopy] lines) */
+                    static int check = -1;
+                    static unsigned checks, bad;
+
+                    if (check < 0) {
+                        check = getenv("PORT_WIDECOPY_CHECK") != NULL;
+                    }
+                    if (check) {
+                        int d = 0;
+
+                        for (y = 0; y < SCREEN_H; y++) {
+                            d += memcmp(sUnder[0] + y * SCREEN_W, sUnderWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X,
+                                        SCREEN_W * 2) != 0 ||
+                                 memcmp(sOver[0] + y * SCREEN_W, sOverWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X,
+                                        SCREEN_W * 2) != 0 ||
+                                 memcmp(sOverAlpha[0] + y * SCREEN_W,
+                                        sOverAlphaWide + y * WIDE_CANVAS_W + WIDE_CANVAS_X, SCREEN_W) != 0;
+                        }
+                        checks++;
+                        bad += d != 0;
+                        if ((d && bad <= 20) || checks % 300u == 1) {
+                            NitroPort_Log("[widecopy] %u checked, %u differed (this one: %d lines; copied %d-%d%s)",
+                                          checks, bad, d, lo, hi - 1, mask ? " marked" : "");
+                        }
+                    }
+                }
+#endif
             }
             /* (everything after reads the DS's 256 columns) */
             memset(sSplit[0].clip, 0, sizeof(sSplit[0].clip));
@@ -3584,6 +3633,10 @@ static void DisplayFrame(u64 perfT0)
         } else {
             u64 mainT0 = svcGetSystemTick();
             int mainDrew = mainDue && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0]);
+
+            if (mainDrew) {
+                sWideCopiedAll = 0;   /* (sUnder[0] drawn here: the next wide copy whole) */
+            }
 
             MainRedrawNote(mainT0, mainDrew);
             if (mainDrew) {
@@ -4412,6 +4465,223 @@ void NitroPort_GameFrameInput(void)
     }
 }
 
+#if PORT_DEBUG
+/* PORT_2D_BENCH=<file>[,<file>...] (debug builds): engine A's 2D recordings
+ * (PORT_2D_RECORD's 2drec-<frame>.bin, in the data folder) played through
+ * the renderer at start, before the game, each PORT_2D_BENCH_LOOPS times
+ * (default 3), timed: the [2dbench] lines, the same frames' times as the
+ * PC's replay counts their instructions (port/tools/render2d_replay). The
+ * game's 2D state put back after. */
+static void Bench2D(void)
+{
+    extern unsigned char NitroPort_IoReg[], NitroPort_BgVram[], NitroPort_ObjVram[], NitroPort_LcdcVram[],
+        NitroPort_Pltt[], NitroPort_Oam[];
+    static const size_t kSave[6] = { 0x2000, 0x80000, 0x40000, 0xA4000, 0x800, 0x800 };
+    unsigned char *const areas[6] = { NitroPort_IoReg, NitroPort_BgVram, NitroPort_ObjVram, NitroPort_LcdcVram,
+                                      NitroPort_Pltt, NitroPort_Oam };
+    unsigned char *saved[6];
+    const char *list = getenv("PORT_2D_BENCH");
+    int loops = getenv("PORT_2D_BENCH_LOOPS") != NULL ? atoi(getenv("PORT_2D_BENCH_LOOPS")) : 3;
+    uint16_t *under, *over;
+    uint8_t *alpha;
+    NitroGpuObj *objs;
+    uint16_t *atlas;
+    char name[128];
+    int k;
+
+    if (list == NULL || list[0] == '\0') {
+        return;
+    }
+    {
+        /* (the console's own costs, for the times below: a loop of plain
+         * instructions, reads in order and scattered over the BG VRAM, a
+         * copy) */
+        volatile u32 sink = 0;
+        u32 acc = 1, i, sum = 0;
+        u64 t;
+        s32 was = 0;
+        const u32 *v = (const u32 *)NitroPort_BgVram;
+        static u8 copyTo[65536];
+
+        svcGetThreadPriority(&was, CUR_THREAD_HANDLE);
+        svcSetThreadPriority(CUR_THREAD_HANDLE, 0x18);
+        t = svcGetSystemTick();
+        for (i = 0; i < 1000000u; i++) {
+            acc = acc * 1664525u + 1013904223u;
+            acc ^= acc >> 7;
+        }
+        t = svcGetSystemTick() - t;
+        sink = acc;
+        NitroPort_Log("[2dbench] 1M turns of a 4-instruction loop: %lu cycles", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 0x80000u / 4; i++) {
+            sum += v[i];
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 512 KB read in order (a word a turn): %lu cycles (16384 lines)", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 16384u; i++) {
+            sum += v[((i * 2654435761u) >> 13) & 0x1FFF8u];
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 16384 scattered reads over 512 KB: %lu cycles", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 16; i++) {
+            memcpy(copyTo, NitroPort_BgVram + i * 4096 * 8, sizeof(copyTo));
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 1 MB copied (64 KB at a time): %lu cycles", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 16; i++) {
+            memset(copyTo, (int)i, sizeof(copyTo));
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 1 MB set (64 KB at a time): %lu cycles", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 1000; i++) {
+            sum += (u32)svcGetSystemTick();
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 1000 clock reads: %lu cycles", (unsigned long)t);
+        t = svcGetSystemTick();
+        for (i = 0; i < 1000; i++) {
+            sum += getenv("PORT_2D_DIFFLOG") != NULL;
+        }
+        t = svcGetSystemTick() - t;
+        NitroPort_Log("[2dbench] 1000 getenv: %lu cycles", (unsigned long)t);
+        sink += sum;
+        svcSetThreadPriority(CUR_THREAD_HANDLE, was);
+    }
+    under = malloc(512 * 256 * 2);
+    over = malloc(512 * 256 * 2);
+    alpha = malloc(512 * 256);
+    objs = malloc(NITRO_GPU_OBJ_MAX * sizeof(NitroGpuObj));
+    atlas = malloc(NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H * 2);
+    for (k = 0; k < 6; k++) {
+        saved[k] = malloc(kSave[k]);
+        if (saved[k] != NULL) {
+            memcpy(saved[k], areas[k], kSave[k]);
+        }
+    }
+    while (*list != '\0') {
+        size_t len = strcspn(list, ",");
+        FILE *f;
+        long size;
+        uint8_t *data = NULL;
+
+        snprintf(name, sizeof(name), DATA_DIR "/%.*s", (int)len, list);
+        list += len + (list[len] == ',');
+        f = fopen(name, "rb");
+        if (f != NULL) {
+            fseek(f, 0, SEEK_END);
+            size = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            data = malloc((size_t)size);
+            if (data != NULL && fread(data, 1, (size_t)size, f) != (size_t)size) {
+                free(data);
+                data = NULL;
+            }
+            fclose(f);
+        }
+        if (data == NULL || under == NULL || over == NULL || alpha == NULL || objs == NULL || atlas == NULL) {
+            NitroPort_Log("[2dbench] %s: can't read it (or no memory)", name);
+            free(data);
+            continue;
+        }
+        for (k = 0; k < loops; k++) {
+            uint64_t out[6];
+            s32 was = 0;
+            u64 t0;
+
+            extern volatile int NitroPort_Render2DFast;
+
+            /* (the 2D's shortcuts on, off, on...: an A/B) */
+            NitroPort_Render2DFast = k % 2 == 0;
+            memset(NitroPort_BgVram, 0, 0x80000);
+            memset(NitroPort_ObjVram, 0, 0x40000);
+            memset(NitroPort_LcdcVram, 0, 0xA4000);
+            svcGetThreadPriority(&was, CUR_THREAD_HANDLE);
+            svcSetThreadPriority(CUR_THREAD_HANDLE, 0x18);
+            {
+                extern int NitroPort_Render2DStageOn;
+                extern uint64_t NitroPort_Render2DStage[8];
+
+                extern int NitroPort_Render2DCheckPartOn;
+
+                NitroPort_Render2DStageOn = 1;
+                NitroPort_Render2DCheckPartOn = 1;
+                memset(NitroPort_Render2DStage, 0, sizeof(NitroPort_Render2DStage));
+            }
+            t0 = svcGetSystemTick();
+            NitroPort_Render2DRecPlay(data, (size_t)size, under, over, alpha, objs, atlas, out);
+            t0 = svcGetSystemTick() - t0;
+            {
+                extern int NitroPort_Render2DStageOn;
+                extern uint64_t NitroPort_Render2DStage[8];
+                unsigned long n = NitroPort_Render2DStage[5] ? (unsigned long)NitroPort_Render2DStage[5] : 1ul;
+                int j;
+                char st[160];
+                size_t at = 0;
+
+                for (j = 0; j < 8; j++) {
+                    if (j != 5) {
+                        at += (size_t)snprintf(st + at, sizeof(st) - at, " %lu",
+                                               (unsigned long)(NitroPort_Render2DStage[j] * 1000u / 268111u / n));
+                    }
+                }
+                NitroPort_Log("[2dbench] %lu drawings, us each: setup, sprites, front of the 3D, blends, lines (all), "
+                              "lines' starts, lines' ends:%s", (unsigned long)NitroPort_Render2DStage[5], st);
+                NitroPort_Render2DStageOn = 0;
+                {
+                    extern int NitroPort_Render2DCheckPartOn;
+
+                    NitroPort_Render2DCheckPartOn = 0;
+                }
+                memset(NitroPort_Render2DStage, 0, sizeof(NitroPort_Render2DStage));
+            }
+            svcSetThreadPriority(CUR_THREAD_HANDLE, was);
+            {
+                extern uint64_t NitroPort_Render2DCheckPart[8];
+                unsigned long f = out[0] ? (unsigned long)out[0] : 1ul;
+                int j;
+                char parts[160];
+                size_t at = 0;
+
+                for (j = 0; j < 8; j++) {
+                    at += (size_t)snprintf(parts + at, sizeof(parts) - at, " %lu",
+                                           (unsigned long)(NitroPort_Render2DCheckPart[j] * 1000u / 268111u / f));
+                    NitroPort_Render2DCheckPart[j] = 0;
+                }
+                NitroPort_Log("[2dbench] %s play %d (shortcuts %s): %lu frames, %lu drawn, %lu differing; us a frame: "
+                              "take %lu check %lu draw %lu; check's parts%s; all %lu ms (the copies in)",
+                              name, k + 1, k % 2 == 0 ? "on" : "off", (unsigned long)out[0], (unsigned long)out[1],
+                              (unsigned long)out[2], (unsigned long)(out[3] * 1000u / 268111u / f),
+                              (unsigned long)(out[4] * 1000u / 268111u / f), (unsigned long)(out[5] * 1000u / 268111u / f),
+                              parts, (unsigned long)(t0 / 268111u));
+            }
+        }
+        free(data);
+    }
+    {
+        extern volatile int NitroPort_Render2DFast;
+
+        NitroPort_Render2DFast = 1;
+    }
+    for (k = 0; k < 6; k++) {
+        if (saved[k] != NULL) {
+            memcpy(areas[k], saved[k], kSave[k]);
+            free(saved[k]);
+        }
+    }
+    free(under);
+    free(over);
+    free(alpha);
+    free(objs);
+    free(atlas);
+    LogFlush();
+}
+#endif
+
 void NitroPort_OnFrame(void)
 {
     u16 held;
@@ -4482,8 +4752,16 @@ void NitroPort_OnFrame(void)
             GpuThreadPlace();
             NitroPort_Log("[gpupath] R+SELECT: the 3D's drawing thread %s the game's", sGpuFirst ? "above" : "below");
         }
+        if ((hidKeysHeld() & KEY_ZR) && (down & KEY_SELECT)) {
+            /* (ZR+SELECT: the 2D's shortcuts of 2026-12-14 off and on, an
+             * A/B: NitroPort_Render2DFast) */
+            extern volatile int NitroPort_Render2DFast;
+
+            NitroPort_Render2DFast = !NitroPort_Render2DFast;
+            NitroPort_Log("[probe] ZR+SELECT: the 2D's shortcuts %s", NitroPort_Render2DFast ? "on" : "off");
+        }
         (void)NitroPort_PicaGpuTint;
-        if (held & (KEY_L | KEY_R)) {
+        if ((held & (KEY_L | KEY_R)) || (hidKeysHeld() & KEY_ZR)) {
             held &= (u16)~KEY_SELECT;
         }
     }
@@ -4604,6 +4882,54 @@ void NitroPort_OnFrame(void)
             }
             wasDown = down;
         }
+        {
+            /* (PORT_2D_RECORD=LR: L+R records engine A's 2D, its inputs
+             * and results each time it's drawn, for the next 240 frames or
+             * until 12 MB (8, 4) are full: 2drec-<frame>.bin, for
+             * port/tools/render2d_replay --rec) */
+            static int on2d = -1, wasDown2d;
+            static unsigned long stopAt, startedAt, atFrame;
+            int down = (held & (KEY_L | KEY_R)) == (KEY_L | KEY_R);
+
+            if (on2d < 0) {
+                const char *v = getenv("PORT_2D_RECORD");
+
+                on2d = v != NULL && (v[0] == 'L' || v[0] == 'l');
+                if (on2d) {
+                    NitroPort_Log("[2drec] L+R records 240 frames of engine A's 2D (2drec-<frame>.bin)");
+                } else if (v != NULL && atol(v) > 0) {
+                    /* (PORT_2D_RECORD=<frame>: from that frame, once) */
+                    atFrame = (unsigned long)atol(v);
+                    on2d = 1;
+                }
+            }
+            if (on2d && ((down && !wasDown2d) || (atFrame != 0 && sFrame >= atFrame)) && stopAt == 0) {
+                atFrame = 0;
+                static const size_t kBytes[] = { 12u << 20, 8u << 20, 4u << 20 };
+                unsigned i;
+
+                for (i = 0; i < 3 && !NitroPort_Render2DRecStart(kBytes[i]); i++) {
+                }
+                if (i < 3) {
+                    startedAt = sFrame;
+                    stopAt = sFrame + 240u;
+                    NitroPort_Log("[2drec] recording from frame %lu (%u MB)", sFrame, (unsigned)(kBytes[i] >> 20));
+                } else {
+                    NitroPort_Log("[2drec] no memory for a recording");
+                }
+            }
+            if (stopAt != 0 && (sFrame >= stopAt || !NitroPort_Render2DRecording())) {
+                char path[96];
+                long n;
+
+                snprintf(path, sizeof(path), DATA_DIR "/2drec-%lu.bin", startedAt);
+                n = NitroPort_Render2DRecStop(path);
+                NitroPort_Log("[2drec] wrote %ld bytes to %s after %lu frames%s", n, path, sFrame - startedAt,
+                              sFrame >= stopAt ? "" : " (full)");
+                stopAt = 0;
+            }
+            wasDown2d = down;
+        }
 #endif
     }
 #if PORT_DEBUG
@@ -4687,7 +5013,40 @@ void NitroPort_OnFrame(void)
             sJobStrength = strength;
             sJobAOnTop = NitroPort_EngineAOnTop() != 0;
 #if PORT_DEBUG
-            DisplayFrame(perfT0);
+            {
+                /* (PORT_HOOK_FIRST=1, a measurement: the frame's drawing
+                 * here above every other thread, the 3D's too, so that its
+                 * parts' times ([probe], [perf], [2dsplit]) are their own and
+                 * not the 3D threads' that would cut in: as an Old 3DS
+                 * they're above the game's and took most of a battle's
+                 * engine A time, 2026-12-14. The game runs differently so.) */
+                static int hookFirst = -1;
+                s32 was = 0;
+
+                if (hookFirst < 0) {
+                    const char *v = getenv("PORT_HOOK_FIRST");
+                    const char *f = getenv("PORT_2D_FAST");
+                    extern volatile int NitroPort_Render2DFast;
+
+                    if (f != NULL) {
+                        NitroPort_Render2DFast = atoi(f) != 0;
+                    }
+                    NitroPort_Log("[probe] the 2D's shortcuts (PORT_2D_FAST) %s", NitroPort_Render2DFast ? "on" : "off");
+
+                    hookFirst = v != NULL && atoi(v) != 0;
+                    if (hookFirst) {
+                        NitroPort_Log("[probe] PORT_HOOK_FIRST: the frame's drawing above every thread (times its own)");
+                    }
+                }
+                if (hookFirst) {
+                    svcGetThreadPriority(&was, CUR_THREAD_HANDLE);
+                    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x18);
+                }
+                DisplayFrame(perfT0);
+                if (hookFirst) {
+                    svcSetThreadPriority(CUR_THREAD_HANDLE, was);
+                }
+            }
 #else
             DisplayFrame(0);
 #endif
@@ -6886,6 +7245,9 @@ int main(int argc, char **argv)
     NitroPort_Log("[pokebw2] speed%s", O3dsMode() ? (isNew3ds ? ": as an Old 3DS (PORT_O3DS), 268 MHz, cores 0 and 1"
                                                               : ": an Old 3DS, 268 MHz, cores 0 and 1")
                                                   : ": a New 3DS, 804 MHz");
+#if PORT_DEBUG
+    Bench2D();
+#endif
     /* The sound's output rate: half as an Old 3DS, where the mixing took
      * 22 ms of core 1's in a 56 ms frame in the field (2026-12-09);
      * PORT_SOUND_RATE=N, debug builds */

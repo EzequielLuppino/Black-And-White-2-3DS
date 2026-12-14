@@ -292,6 +292,24 @@ int NitroPort_EngineAOnTop(void);
 /* The same, unless nothing it draws from changed since the last call for
  * that engine (returns 0 then, 1 when drawn). */
 int NitroPort_Render2DSplitIfChanged(int engine, uint16_t *under, NitroRender2DSplit *split);
+/* The lines the last NitroPort_Render2DSplitIfChanged of an engine that drew
+ * changed: lo to hi - 1, of them those marked in mask (NULL: all); hi -1:
+ * any of them (drawn whole, or changed some other way). mask is the
+ * renderer's, good until its next call for the engine. */
+void NitroPort_Render2DLastLines(int engine, int *lo, int *hi, const uint8_t **mask);
+/* (debug: PORT_2D_RECORD) Engine A's inputs and results recorded from now,
+ * each take and draw, into a buffer of bytes (0: no memory); stopped and
+ * written to path (NULL: dropped), the bytes written or -1; whether it's
+ * still recording (it stops by itself when the buffer's full). The PC's
+ * replay: port/tools/render2d_replay --rec. */
+int NitroPort_Render2DRecStart(size_t bytes);
+long NitroPort_Render2DRecStop(const char *path);
+int NitroPort_Render2DRecording(void);
+/* (debug: PORT_2D_BENCH) Such a recording played through engine A, timed:
+ * out[0] frames, [1] drawn, [2] differing from the recording's pictures,
+ * [3-5] the takes', checks' and draws' clock ticks. */
+void NitroPort_Render2DRecPlay(const uint8_t *data, size_t size, uint16_t *under, uint16_t *over, uint8_t *alpha,
+                               NitroGpuObj *gpuObj, uint16_t *gpuAtlas, uint64_t out[6]);
 /* (for the log) How many times NitroPort_Render2DSplitIfChanged drew an
  * engine's picture since the last call: for a change to its registers,
  * palettes or OAM (registers), or to the VRAM it shows (vram). */

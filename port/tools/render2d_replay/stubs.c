@@ -32,13 +32,17 @@ void NitroPort_Gx3dReleaseImage(const uint16_t *image) { (void)image; }
 const uint8_t *NitroPort_Gx3dImageAlpha(const uint16_t *image) { (void)image; return NULL; }
 int NitroPort_Gx3dImageTranslucent(const uint16_t *image) { (void)image; return 0; }
 uint32_t NitroPort_Gx3dImageCount(void) { return 0; }
+#ifndef RENDER2D_REC
 int NitroPort_WideWindows(int engine, int bg, NitroWideWindow *out, int max) { (void)engine; (void)bg; (void)out; (void)max; return 0; }
 int NitroPort_WidePictures(void) { return 0; }
 uint32_t NitroPort_WideWindowsSerial(void) { return 0; }
 int NitroPort_WideSplits(int engine, NitroWideSplit *out) { (void)engine; (void)out; return 0; }
 int NitroPort_WideParts(int engine, NitroWidePart *out) { (void)engine; (void)out; return 0; }
+#endif
 void NitroPort_WideLayout(int engine, struct NitroRender2DSplit *split) { (void)engine; (void)split; }
+#ifndef RENDER2D_REC
 int NitroPort_WideArtCount(void) { return 0; }
+#endif
 const uint16_t *NitroPort_WideArtPicture(int picture, int *w, int *h, int *dx, int *dy) { (void)picture; (void)w; (void)h; (void)dx; (void)dy; return NULL; }
 uint32_t NitroPort_WideArtSerial(void) { return 0; }
 const uint16_t *NitroPort_WideArtFindNear(uint64_t key, int curH, int curV, int periodH, int periodV, int maxH,

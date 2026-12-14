@@ -328,6 +328,10 @@ typedef struct Engine {
 } Engine;
 
 static void ShiftDown(const struct Engine *e, u8 *regs);
+static void Fill(u16 *out, u16 color, int n);
+/* (debug A/B: 0, the shortcuts of 2026-12-14 off: the lines' backdrop and
+ * alphas worked out pixel by pixel, the wide canvas copied whole) */
+volatile int NitroPort_Render2DFast = 1;
 
 /* The windows moved or widened on a BG (NitroPort_WideWindows): as they
  * were when the display state was taken, when drawn from that (as the
@@ -3193,9 +3197,21 @@ static void SortObjs(const Engine *e, ObjFrame *f)
         }
 
         /* The lines it's on: (y - oy) & 255 < boxH. */
-        for (y = 0; y < e->height; y++) {
-            if (e->top ? y - obj->oyTall >= 0 && y - obj->oyTall < obj->boxH : ((y - obj->oy) & 0xFF) < obj->boxH) {
-                f->onLine[y][f->lineCount[y]++] = f->count;
+        if (e->top) {
+            for (y = 0; y < e->height; y++) {
+                if (y - obj->oyTall >= 0 && y - obj->oyTall < obj->boxH) {
+                    f->onLine[y][f->lineCount[y]++] = f->count;
+                }
+            }
+        } else {
+            /* (its own lines alone, each line 256 apart: every line looked
+             * at for each sprite was most of the setup, 2026-12-14) */
+            int k;
+
+            for (k = 0; k < obj->boxH && k < 256; k++) {
+                for (y = (obj->oy + k) & 0xFF; y < e->height; y += 256) {
+                    f->onLine[y][f->lineCount[y]++] = f->count;
+                }
             }
         }
         if (obj->mode == 1 || obj->mode == 3) {
@@ -5152,9 +5168,34 @@ static __attribute__((noinline)) void BlendLineOverFade(const BlendLineState *b,
     int kmin = nlist, lastTop = -1, k0 = 0, marked = 0, evaCpu = 0;
     int x, k, bg;
 
+    int spanLo = 0, spanHi = width;   /* (one first target: the pixels it's in front on) */
+
     for (bg = 0; bg < 4; bg++) {
         if (((firsts >> bg) & 1) && b->entryOf[bg] >= 0 && b->entryOf[bg] + 1 < kmin) {
             kmin = b->entryOf[bg] + 1;
+        }
+    }
+    if (NitroPort_Render2DFast && firsts != 0 && (firsts & (firsts - 1)) == 0 && width <= 512) {
+        /* (the layers behind it are needed only where it's in front:
+         * worked out, and drawn, on those columns alone; on a line where
+         * it's nowhere, not at all. A battle's HP boxes blend over the 3D:
+         * every layer's whole line drawn and painted for them on each line,
+         * most of a battle's picture, 2026-12-14) */
+        const u32 target = (u32)__builtin_ctz(firsts);
+
+        for (x = 0; x < width && !((row[x] & OPAQUE) && layer1[x] == target); x++) {
+        }
+        spanLo = x;
+        for (x = width - 1; x >= spanLo && !((row[x] & OPAQUE) && layer1[x] == target); x--) {
+        }
+        spanHi = x + 1;
+        if (spanLo >= spanHi) {
+            for (x = 0; x < width; x++) {
+                if (row[x] & OPAQUE) {
+                    alphaOut[x] = 16;
+                }
+            }
+            return;
         }
     }
     for (k = kmin; k < nlist; k++) {
@@ -5184,9 +5225,9 @@ static __attribute__((noinline)) void BlendLineOverFade(const BlendLineState *b,
             const u16 *line = px[k];
             const u8 *po = prioOf[k];
             const u8 layer = layerOf[k], p = prio[k];
-            int hi = x1[k] < width ? x1[k] : width;
+            int hi = x1[k] < spanHi ? x1[k] : spanHi, lo = x0[k] > spanLo ? x0[k] : spanLo;
 
-            for (x = x0[k] > 0 ? x0[k] : 0; x < hi; x++) {
+            for (x = lo; x < hi; x++) {
                 u16 lc = line[x];
 
                 if ((lc & OPAQUE) && (po == NULL || po[x] == p)) {
@@ -5367,7 +5408,7 @@ static void BlendLineOver(const BlendLineState *b, u16 *row, const u8 *enableLin
  * lines, the snapshots of what's in front of the 3D, the blends, all the
  * lines; and [5] the drawings counted) */
 int NitroPort_Render2DStageOn;
-uint64_t NitroPort_Render2DStage[6];
+uint64_t NitroPort_Render2DStage[8];   /* (6: each line's start, its marks; 7: its end, the backdrop) */
 #define STAGE_T0(v) uint64_t v = (e->isA && NitroPort_Render2DStageOn) ? ClockNow() : 0
 #define STAGE_ADD(k, v) \
     do { \
@@ -5396,6 +5437,12 @@ static void SnapshotOver(NitroRender2DSplit *split, BlendLineState *blendState, 
         if (blendState->e->isA && effect >= 2) {
             sEvyLine[y] |= 4;
         }
+        return;
+    }
+    if (NitroPort_Render2DFast && (effect < 2 || !(bldcnt & 0x1F))) {
+        /* (no brightness effect on them: each pixel's alpha 16, nothing
+         * noted; the field's lines, every one drawn: 2026-12-14) */
+        memset(alpha, 16, (size_t)w);
         return;
     }
     {
@@ -5754,6 +5801,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
         if (e->lineMask != NULL && !e->lineMask[y]) {
             continue;   /* (as the picture had it) */
         }
+        STAGE_T0(stLineStart);
         if (e->isA) {
             /* (the line's marks made again as it's drawn: sEvaMark) */
             sEvaCpuLine[y] = 0;
@@ -5798,6 +5846,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
                 split->scroll3dLines |= scroll != split->scroll3d;
             }
         }
+        STAGE_ADD(6, stLineStart);
         {
             STAGE_T0(stObj);
             objs = DrawObjs(e, objFrame, dispcnt, y, objLine);
@@ -5950,9 +5999,12 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
             memset(row, 0, (size_t)width * sizeof(u16));
             nlist = 0;
         }
+        STAGE_T0(stLineEnd);
         if (!blend2) {
             if (!(flags & T_LAYER)) {
-                if (((uintptr_t)row & 3) == 0) {
+                if (NitroPort_Render2DFast && t.filled == 0) {
+                    Fill(row, backdrop, width);   /* (nothing drawn on it) */
+                } else if (((uintptr_t)row & 3) == 0) {
                     /* Two pixels at a time: a pixel keeps its colour if
                      * drawn, else takes the backdrop. */
                     u32a *pair = (u32a *)row;
@@ -5970,6 +6022,27 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
 
                         row[x] = (c & OPAQUE) ? (u16)(c & 0x7FFF) : backdrop;
                     }
+                }
+            } else if (NitroPort_Render2DFast && !(bldcnt & 0x3F) && t.filled == 0) {
+                /* (nothing drawn on it: the backdrop, all of it) */
+                Fill(row, backdrop, width);
+            } else if (NitroPort_Render2DFast && !(bldcnt & 0x3F) && ((uintptr_t)row & 3) == 0) {
+                /* (no layer a first target: none brightened or darkened,
+                 * none noted; as the pairs above. The field's lines behind
+                 * the 3D, every line drawn: 2026-12-14) */
+                u32a *pair = (u32a *)row;
+                u32 back2 = (u32)backdrop * 0x10001u;
+
+                for (x = 0; x < width / 2; x++) {
+                    u32 c = pair[x];
+                    u32 drawn = (c >> 15) & 0x10001u;
+
+                    pair[x] = (c & (drawn * 0x7FFFu)) | (back2 & ((drawn ^ 0x10001u) * 0xFFFFu));
+                }
+                if (width & 1) {
+                    u16 c = row[width - 1];
+
+                    row[width - 1] = (c & OPAQUE) ? (u16)(c & 0x7FFF) : backdrop;
                 }
             } else {
                 /* brighten or darken the layers chosen (engine A's
@@ -6042,6 +6115,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
                 alpha[x] = 16;
             }
         }
+        STAGE_ADD(7, stLineEnd);
         if (e->isA && y == sDebugLine) {
             int x0 = sDebugLineX < 0 ? 0 : sDebugLineX;
 
@@ -6133,9 +6207,29 @@ static void MasterBrightness(u16 *out, u16 reg, int n)
 
 static void Fill(u16 *out, u16 color, int n)
 {
-    int i;
+    int i = 0;
 
-    for (i = 0; i < n; i++) {
+    if (((uintptr_t)out & 2) && n > 0) {
+        out[i++] = color;
+    }
+    {
+        /* (two pixels a word, four words a turn) */
+        u32a *w = (u32a *)(out + i);
+        u32 c2 = (u32)color * 0x10001u;
+        int words = (n - i) / 2, k = 0;
+
+        for (; k + 4 <= words; k += 4) {
+            w[k] = c2;
+            w[k + 1] = c2;
+            w[k + 2] = c2;
+            w[k + 3] = c2;
+        }
+        for (; k < words; k++) {
+            w[k] = c2;
+        }
+        i += words * 2;
+    }
+    if (i < n) {
         out[i] = color;
     }
 }
@@ -6776,6 +6870,11 @@ static int sLineLo[2], sLineHi[2] = {-1, -1};
 static u8 sLineMask[2][H];   /* (with them: the lines among them drawn) */
 static int sLineMaskOn[2];
 
+/* (NitroPort_Render2DLastLines) The lines the last draw of each engine
+ * changed: lo to hi - 1, those of them marked (mask: NULL all). */
+static int sDrewLo[2], sDrewHi[2] = { -1, -1 };
+static const u8 *sDrewMask[2];
+
 static void Render(int engine, u16 *out, NitroRender2DSplit *split)
 {
     Engine e;
@@ -6785,6 +6884,7 @@ static void Render(int engine, u16 *out, NitroRender2DSplit *split)
     SetUpEngine(&e, engine, split);
     e.lineLo = 0;
     e.lineHi = -1;
+    sDrewHi[engine ? 1 : 0] = -1;   /* (drawn whole, unless:) */
     if (sLineHi[engine ? 1 : 0] >= 0) {
         e.lineLo = sLineLo[engine ? 1 : 0];
         e.lineHi = sLineHi[engine ? 1 : 0];
@@ -6793,6 +6893,9 @@ static void Render(int engine, u16 *out, NitroRender2DSplit *split)
             e.lineMask = sLineMask[engine ? 1 : 0];
             sLineMaskOn[engine ? 1 : 0] = 0;
         }
+        sDrewLo[engine ? 1 : 0] = e.lineLo;
+        sDrewHi[engine ? 1 : 0] = e.lineHi;
+        sDrewMask[engine ? 1 : 0] = e.lineMask;
     }
     if (split != NULL) {
         memset(split, 0, offsetof(NitroRender2DSplit, over));
@@ -8334,12 +8437,168 @@ static u32 TakeMaps(int engine, const State2D *st)
     return h;
 }
 
+/* ------------------------------------------------- the 2D's recorder */
+/* (NitroPort_Render2DRecStart, debug builds' PORT_2D_RECORD) Engine A's
+ * inputs, each time its state is taken and drawn, for the PC's replay
+ * (port/tools/render2d_replay --rec): the VRAM's changed 256-byte blocks
+ * since the last take, the state taken, the split asked for and what the
+ * renderer keeps from the game (sprites' moves, fine scrolls), and what came
+ * out (drawn or not, the picture's hash, the times). Records: u32 type,
+ * u32 bytes, the bytes (padded to 4). */
+enum { REC_VRAM = 1, REC_TAKE = 2, REC_SPLIT = 3, REC_RESULT = 4 };
+typedef struct RecSplitExtra {
+    int smoothObjs, widePictures;
+    uint8_t oamMoveTold[128];
+    int16_t oamMoveX[128], oamMoveY[128];
+    struct {
+        int32_t ofs[2];
+        int age, valid;
+    } bgFine[4];
+    int wideArtCount;   /* (newer recordings) */
+} RecSplitExtra;
+typedef struct RecResult {
+    int32_t drawn, width, height, lineLo, lineHi;
+    uint32_t underHash, overHash, alphaHash;
+    uint64_t takeTicks, checkTicks, drawTicks, objTicks, wallTicks;
+    uint32_t alphaShown;   /* (1: alphaHash of the shown pixels' alone; older recordings hadn't this) */
+    uint32_t spare;
+} RecResult;
+
+static const State2D *sRecPlaySt;   /* (NitroPort_Render2DRecPlay: the take's) */
+static u8 *sRec, *sRecRef[3];
+static size_t sRecUsed, sRecCap;
+static volatile int sRecOn;
+static uint64_t sRecTakeTicks;
+
+static void RecPut(u32 type, const void *a, u32 n)
+{
+    u32 pad = (n + 3u) & ~3u;
+
+    if (sRec == NULL || sRecUsed + 8u + pad > sRecCap) {
+        __atomic_store_n(&sRecOn, 0, __ATOMIC_RELEASE);   /* (full: stopped) */
+        return;
+    }
+    memcpy(sRec + sRecUsed, &type, 4);
+    memcpy(sRec + sRecUsed + 4, &n, 4);
+    memcpy(sRec + sRecUsed + 8, a, n);
+    memset(sRec + sRecUsed + 8 + n, 0, pad - n);
+    sRecUsed += 8u + pad;
+}
+
+static void RecTake(const State2D *st, uint64_t ticks)
+{
+    unsigned char *const live[3] = { NitroPort_BgVram, NitroPort_ObjVram, NitroPort_LcdcVram };
+    static const u32 size[3] = { 0x80000, 0x40000, 0xA4000 };
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        u32 off;
+
+        for (off = 0; off < size[k]; off += 256u) {
+            if (memcmp(sRecRef[k] + off, live[k] + off, 256) != 0) {
+                u32 blk[2 + 64];
+
+                memcpy(sRecRef[k] + off, live[k] + off, 256);
+                blk[0] = (u32)k;
+                blk[1] = off;
+                memcpy(&blk[2], live[k] + off, 256);
+                RecPut(REC_VRAM, blk, sizeof(blk));
+            }
+        }
+    }
+    RecPut(REC_TAKE, st, sizeof(*st));
+    sRecTakeTicks = ticks;
+}
+
+int NitroPort_Render2DRecStart(size_t bytes)
+{
+    static const u32 size[3] = { 0x80000, 0x40000, 0xA4000 };
+    int k;
+
+    if (sRec != NULL) {
+        return 0;
+    }
+    for (k = 0; k < 3; k++) {
+        sRecRef[k] = calloc(1, size[k]);
+    }
+    sRec = malloc(bytes);
+    if (sRec == NULL || sRecRef[0] == NULL || sRecRef[1] == NULL || sRecRef[2] == NULL) {
+        free(sRec);
+        sRec = NULL;
+        for (k = 0; k < 3; k++) {
+            free(sRecRef[k]);
+            sRecRef[k] = NULL;
+        }
+        return 0;
+    }
+    sRecCap = bytes;
+    memcpy(sRec, "P2D2REC1", 8);
+    sRecUsed = 8;
+    __atomic_store_n(&sRecOn, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/* Stopped and written to path (NULL: dropped); the bytes written. */
+long NitroPort_Render2DRecStop(const char *path)
+{
+    long n = -1;
+    int k;
+
+    __atomic_store_n(&sRecOn, 0, __ATOMIC_RELEASE);
+    if (sRec == NULL) {
+        return -1;
+    }
+    if (path != NULL) {
+        FILE *f = fopen(path, "wb");
+
+        if (f != NULL) {
+            n = (long)fwrite(sRec, 1, sRecUsed, f);
+            fclose(f);
+        }
+    }
+    free(sRec);
+    sRec = NULL;
+    for (k = 0; k < 3; k++) {
+        free(sRecRef[k]);
+        sRecRef[k] = NULL;
+    }
+    return n;
+}
+
+int NitroPort_Render2DRecording(void)
+{
+    return __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE);
+}
+
+static u32 RecHash(const void *p, size_t bytes)
+{
+    return HashWords((const u8 *)p, (u32)(bytes & ~7u), 2166136261u);
+}
+
+/* (the alphas of the pixels shown alone: a clear pixel's is whatever was
+ * there before) */
+static u32 RecAlphaHash(const u16 *over, const u8 *alpha, size_t n)
+{
+    u32 h = 2166136261u;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (over[i] & 0x8000u) {
+            h = (h ^ alpha[i]) * 16777619u;
+        }
+    }
+    return h;
+}
+
 /* Everything an engine's picture comes from: its registers, palettes, OAM,
  * VRAM (as the CPU sees it, and the LCDC banks it may use as extended
  * palettes or for VRAM display), the VRAM bank settings and POWCNT1. */
+static void RecTake(const State2D *st, uint64_t ticks);
+
 void NitroPort_Render2DTakeState(int engine)
 {
     State2D *st = &sState[engine ? 1 : 0];
+    uint64_t recStart = engine == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE) ? ClockNow() : 0;
 
     memcpy(st->io, NitroPort_IoReg, sizeof(st->io));
     memcpy(st->pltt, NitroPort_Pltt, sizeof(st->pltt));
@@ -8349,7 +8608,16 @@ void NitroPort_Render2DTakeState(int engine)
         memcpy(st->lineRegs, NitroPort_LineRegs.regs[engine ? 1 : 0], sizeof(st->lineRegs));
     }
     memcpy(st->circles, sCircles[engine ? 1 : 0], sizeof(st->circles));
-    {
+    if (sRecPlaySt != NULL && engine == 0) {
+        /* (a recording played, NitroPort_Render2DRecPlay: its lists) */
+        memcpy(st->wins, sRecPlaySt->wins, sizeof(st->wins));
+        memcpy(st->nwins, sRecPlaySt->nwins, sizeof(st->nwins));
+        memcpy(st->splits, sRecPlaySt->splits, sizeof(st->splits));
+        memcpy(st->parts, sRecPlaySt->parts, sizeof(st->parts));
+        st->nsplits = sRecPlaySt->nsplits;
+        st->nparts = sRecPlaySt->nparts;
+        st->winSerial = sRecPlaySt->winSerial;
+    } else {
         int bg;
 
         st->winSerial = NitroPort_WideWindowsSerial();
@@ -8360,6 +8628,9 @@ void NitroPort_Render2DTakeState(int engine)
         st->nparts = NitroPort_WideParts(engine ? 1 : 0, st->parts);
     }
     st->mapHash = TakeMaps(engine ? 1 : 0, st);
+    if (engine == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE)) {
+        RecTake(st, ClockNow() - recStart);
+    }
     if (getenv("PORT_2D_DIFFLOG") != NULL) {
         /* (diagnosis) what of the engine's small state changed since the
          * frame before: its registers, palette and OAM, byte ranges */
@@ -8637,6 +8908,40 @@ static u32 ObjVramParts(int e, const u8 *objVram, u32 units, u32 objMask, const 
     const u32 *now = (const u32 *)(const void *)objVram;
     u32 words = units * 8u, at = 0;
 
+    if (NitroPort_Render2DFast) {
+        /* Only the parts the sprites shown use (mark), against the copy:
+         * the picture is drawn from those alone. A part not compared now
+         * is one no sprite shows; when one shows it again, its OAM entry
+         * changed too (the small signature: drawn anyway), and the copy of
+         * it, older, at worst differs: drawn once more. All 256 KB read
+         * against the copy each check, 512 KB of memory, was most of
+         * engine A's check on an Old 3DS: ~4.8 ms of 5.5 each time (no L2,
+         * ~80 cycles a line; the console's [2dbench], 2026-12-14). */
+        int changed = !valid;
+        u32 w;
+
+        for (w = 0; w < units / 32u; w++) {
+            u32 bits = mark[w];
+
+            while (bits) {
+                u32 part = w * 32u + (u32)__builtin_ctz(bits);
+                const u32 *a = now + part * 8u;
+                u32 *b = kept + part * 8u;
+
+                bits &= bits - 1u;
+                if (((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]) | (a[4] ^ b[4]) |
+                     (a[5] ^ b[5]) | (a[6] ^ b[6]) | (a[7] ^ b[7])) != 0) {
+                    memcpy(b, a, 32);
+                    changed = 1;
+                }
+            }
+        }
+        sObjShadowValid[e] = 1;
+        if (changed) {
+            sObjShadowGen[e] = sObjShadowGen[e] * 16777619u + 0x9E3779B9u;
+        }
+        return sObjShadowGen[e];
+    }
     /* (the same as the copy, the usual: a word compare, eight at a time,
      * stopping at the first that differs) */
     if (valid) {
@@ -8910,9 +9215,14 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
         } else {
             u32 t = 2166136261u;
 
-            if (cheapOnly && !objTilesOnly) {
+            if (cheapOnly && !objTilesOnly && !NitroPort_Render2DFast) {
                 return 0;   /* (all of it: not with a change to the rest, as before) */
             }
+            /* (with NitroPort_Render2DFast the parts shown alone, quick:
+             * noted with the picture, so the next one can be drawn on the
+             * changed sprites' lines. Without it, after any picture drawn
+             * whole the town's snow, never still, drew whole every time,
+             * 2026-12-14) */
             memset(mark, 0, units / 8u);
             for (k = 0; k < n; k++) {
                 /* (a key's tiles: its shape, size, colours and first tile,
@@ -9499,16 +9809,92 @@ static int ScrollOnlyLines(int e, const NitroRender2DSplit *split, const u8 *reg
 
 static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split);
 
+void NitroPort_Render2DLastLines(int engine, int *lo, int *hi, const uint8_t **mask)
+{
+    int e = engine ? 1 : 0;
+
+    *lo = sDrewHi[e] < 0 ? 0 : sDrewLo[e];
+    *hi = sDrewHi[e];   /* (-1: all of them) */
+    *mask = sDrewHi[e] < 0 ? NULL : sDrewMask[e];
+}
+
 int NitroPort_Render2DSplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
 {
     int e = engine ? 1 : 0;
+
+    sDrewHi[e] = -1;   /* (all, unless Render draws some lines alone) */
+    int rec = e == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE);
+    uint64_t recT[4] = { 0, 0, 0, 0 }, recWall = 0;
+    unsigned recPath[5] = { 0, 0, 0, 0, 0 };
+
+    if (rec) {
+        RecSplitExtra x;
+
+        memset(&x, 0, sizeof(x));
+        x.smoothObjs = sSmoothObjs[0];
+        x.widePictures = NitroPort_WidePictures();
+        x.wideArtCount = NitroPort_WideArtCount();
+        memcpy(x.oamMoveTold, sOamMoveTold, sizeof(x.oamMoveTold));
+        memcpy(x.oamMoveX, sOamMoveX, sizeof(x.oamMoveX));
+        memcpy(x.oamMoveY, sOamMoveY, sizeof(x.oamMoveY));
+        memcpy(x.bgFine, sBgFine, sizeof(x.bgFine));
+        RecPut(REC_SPLIT, split, sizeof(*split));
+        RecPut(REC_SPLIT + 16, &x, sizeof(x));
+        recT[0] = sCheckTicks[0];
+        recT[1] = sDrawTicks[0];
+        recT[2] = sObjTicks[0];
+        recPath[0] = NitroPort_Render2DPartial[0];
+        recPath[1] = sObjLinesA;
+        recPath[2] = sSpritesOnly[0];
+        recPath[3] = sEvaFast;
+        recPath[4] = sEvyFast;
+        recWall = ClockNow();
+    }
     int drawn = SplitIfChanged(engine, under, split);
+
+    if (rec) {
+        RecResult r;
+        int w = split->width > W ? split->width : W, h = split->height > H ? split->height : H;
+
+        memset(&r, 0, sizeof(r));
+        r.wallTicks = ClockNow() - recWall;
+        r.drawn = drawn | (int)((NitroPort_Render2DPartial[0] != recPath[0]) << 1) |
+                  (int)((sObjLinesA != recPath[1]) << 2) | (int)((sSpritesOnly[0] != recPath[2]) << 3) |
+                  (int)((sEvaFast != recPath[3]) << 4) | (int)((sEvyFast != recPath[4]) << 5);
+        r.width = w;
+        r.height = h;
+        r.underHash = RecHash(under, (size_t)w * h * 2u);
+        r.overHash = split->over != NULL ? RecHash(split->over, (size_t)w * h * 2u) : 0;
+        r.alphaHash = split->overAlpha != NULL && split->over != NULL
+                          ? RecAlphaHash(split->over, split->overAlpha, (size_t)w * h)
+                          : 0;
+        r.alphaShown = 1;
+        r.takeTicks = sRecTakeTicks;
+        r.checkTicks = sCheckTicks[0] - recT[0];
+        r.drawTicks = sDrawTicks[0] - recT[1];
+        r.objTicks = sObjTicks[0] - recT[2];
+        sRecTakeTicks = 0;
+        RecPut(REC_RESULT, &r, sizeof(r));
+    }
 
     /* (MASTER_BRIGHT as it is now, drawn or not: it isn't in the picture,
      * nor in what decides whether it's drawn again, SIG_NO_BRIGHT) */
     split->masterBright = Rd16((split->snapshot ? sState[e].io : NitroPort_IoReg) + (e ? 0x1000 : 0), 0x6C);
     return drawn;
 }
+
+/* (debug: PORT_2D_BENCH's [2dbench] lines) engine A's check's time by its
+ * parts, clock ticks: CHECK_PART(k) adds the time since the last one */
+uint64_t NitroPort_Render2DCheckPart[8];
+int NitroPort_Render2DCheckPartOn;   /* (on while PORT_2D_BENCH plays) */
+#define CHECK_PART(k)                                                                    \
+    do {                                                                                 \
+        if (e == 0 && NitroPort_Render2DCheckPartOn) {                                   \
+            uint64_t now_ = ClockNow();                                                  \
+            NitroPort_Render2DCheckPart[k] += now_ - partAt;                             \
+            partAt = now_;                                                               \
+        }                                                                                \
+    } while (0)
 
 static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
 {
@@ -9541,7 +9927,9 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     int rowsBg = -1;       /* (a BG's band, gpuCircle 5: its BG, 4 none) */
     u32 small, noScroll, noScrollOam, vram = 0;
     const u8 *oamNow = (split->snapshot ? sState[e].oam : NitroPort_Oam) + (e ? 0x400 : 0);
-    uint64_t checkStart = ClockNow();
+    uint64_t checkStart = ClockNow(), partAt = checkStart;
+
+    (void)partAt;
     /* (engine A's BG blocks the takes changed since its last check: the
      * lines of changed maps and tiles, BgDirtyLines) */
     static u32 dirtyNow[sizeof(sMapDirtyA) / sizeof(sMapDirtyA[0])];
@@ -9553,6 +9941,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
             dirtyNow[w] = __atomic_exchange_n(&sMapDirtyA[w], 0u, __ATOMIC_ACQ_REL);
         }
     }
+    CHECK_PART(0);
     __atomic_store_n(&sLastSpritesOnly[e], 0, __ATOMIC_RELEASE);
     if (e == 0 && split->gpuBgs) {
         const State2D *st = &sState[0];
@@ -9626,6 +10015,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
                             split->snapshot ? sMapShadowA : NitroPort_BgVram, split->gpuObjs, gpuSign,
                             gpuCircle == 5 && rowsBg < 4 ? rowsBg : -1, NULL);
     }
+    CHECK_PART(1);
     if (sDebugRedraw) {
         sDebugRedraw = 0;
         last[e].valid = 0;
@@ -9636,6 +10026,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     noScroll = SmallSignatureOf(e, split, gpuBg, gpuObjs, gpuCircle, rowsShown, SIG_NO_SCROLL, gpuSign, signMasked);
     noScrollOam = e == 0 && !ObjLinesOn() ? 0 : SmallSignatureOf(e, split, gpuBg, gpuObjs, gpuCircle, rowsShown, SIG_NO_SCROLL | SIG_NO_OAM | (e == 0 ? SIG_NO_MAPS | SIG_NO_BGPRIO | SIG_NO_PLTT : 0u), gpuSign,
                                    signMasked);
+    CHECK_PART(2);
     /* Only BG scrolls changed, the VRAM the same: the lines the scrolled
      * BGs show on drawn again, the rest as they were (engine B: its
      * picture, the logo screen's, has no 3D nor the compositor's parts). */
@@ -9723,6 +10114,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         }
         if (scrollOnly && vramAll == last[e].vramAll) {
             last[e].small = small;
+            last[e].noScrollOam = noScrollOam;   /* (the picture's, with small: else stale, 2026-12-14) */
             last[e].noScroll = noScroll;
             memcpy(last[e].oam, oamNow, sizeof(last[e].oam));
             memcpy(last[e].regs, (split->snapshot ? sState[e].io : NitroPort_IoReg) + 0x1000, sizeof(last[e].regs));
@@ -9816,6 +10208,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         u8 *mark = sLineMask[e];
         int y, lo, hi;
 
+        CHECK_PART(3);
         /* (BgDirtyLines marked the changed maps' and tiles' lines) */
         OamChangedLines(last[e].oam, oamNow, mark);
         for (y = 0; y < H && !mark[y]; y++) {
@@ -9825,6 +10218,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         }
         hi = y + 1;
         last[e].small = small;
+        last[e].noScrollOam = noScrollOam;   /* (the picture's, with small: else stale, 2026-12-14) */
         last[e].noScroll = noScroll;
         memcpy(last[e].oam, oamNow, sizeof(last[e].oam));
         memcpy(last[e].regs, sState[0].io, sizeof(last[e].regs));
@@ -9942,6 +10336,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
                 sEvaCheckPending = 1;
             } else {
                 last[e].small = small;
+                last[e].noScrollOam = noScrollOam;   /* (the picture's, with small: else stale, 2026-12-14) */
                 last[e].noBldySmall = small;
                 last[e].noScroll = noScroll;
                 memcpy(last[e].regs, ioA, sizeof(last[e].regs));
@@ -10012,6 +10407,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
                     NitroPort_Render2DWantSnap = 1;
                 }
                 last[e].small = small;
+                last[e].noScrollOam = noScrollOam;   /* (the picture's, with small: else stale, 2026-12-14) */
                 last[e].noScroll = noScroll;
                 memcpy(last[e].regs, ioA, sizeof(last[e].regs));
                 __atomic_fetch_add(&sEvaFast, 1u, __ATOMIC_RELAXED);
@@ -10118,8 +10514,10 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
          * in the picture, never drawn. Noted after it for 2026-11-05's
          * rain check, the Underground's lower screen stayed black and the
          * battle's HP and EXP bars moved in jumps, on the 3DS) */
+        CHECK_PART(6);
         last[e].vramValid = ShownVramSignature(e, split->snapshot, 1, gpuCircle != 0, 0, gpuObjs != 0, &vram);
         last[e].vram = vram;
+        CHECK_PART(7);
         __atomic_fetch_add(&sChangedSmall[e], 1u, __ATOMIC_RELAXED);
         __atomic_fetch_add(&sCheckTicks[e], ClockNow() - checkStart, __ATOMIC_RELAXED);
         {
@@ -10170,7 +10568,9 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         }
         return 1;
     }
+    CHECK_PART(4);
     vram = EngineShownVramSignature(e, split->snapshot, gpuCircle != 0, gpuObjs != 0);
+    CHECK_PART(5);
     __atomic_fetch_add(&sCheckTicks[e], ClockNow() - checkStart, __ATOMIC_RELAXED);
     if (last[e].vramValid && vram == last[e].vram) {
         return 0;
@@ -10178,8 +10578,124 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     __atomic_fetch_add(last[e].vramValid ? &sChangedVram[e] : &sChangedSmall[e], 1u, __ATOMIC_RELAXED);
     last[e].vram = vram;
     last[e].vramValid = 1;
+    last[e].noScrollOam = noScrollOam;
     DrawChanged(engine, under, split, gpuBg, gpuObjs, gpuCircle, rowsShown, gpuSign, signMasked);
     return 1;
+}
+
+/* (debug: PORT_2D_BENCH) A recording (NitroPort_Render2DRecStart's) played
+ * through engine A here, each take and draw as recorded, timed with the
+ * clock (NitroPort_Render2DSetClock): the PC's replay
+ * (port/tools/render2d_replay) on the console itself, for its times. The
+ * engine's registers, palettes, OAM and VRAM are the recording's after
+ * (the caller's to put back). out: frames, drawn, pictures differing from
+ * the recording's (from the first drawn whole), and the ticks of the takes,
+ * checks and draws. */
+void NitroPort_Render2DRecPlay(const uint8_t *data, size_t size, uint16_t *under, uint16_t *over, uint8_t *alpha,
+                               NitroGpuObj *gpuObj, uint16_t *gpuAtlas, uint64_t out[6])
+{
+    unsigned char *const vram[3] = { NitroPort_BgVram, NitroPort_ObjVram, NitroPort_LcdcVram };
+    static State2D take;
+    static NitroRender2DSplit split;
+    size_t at = 8;
+    int synced = 0;
+    uint64_t t;
+
+    memset(out, 0, 6 * sizeof(out[0]));
+    sDebugRedraw = 1;
+    while (at + 8 <= size) {
+        u32 type, n;
+        const u8 *p;
+
+        memcpy(&type, data + at, 4);
+        memcpy(&n, data + at + 4, 4);
+        p = data + at + 8;
+        at += 8 + ((n + 3u) & ~3u);
+        if (at > size) {
+            break;
+        }
+        switch (type) {
+        case REC_VRAM: {
+            u32 k, off;
+
+            memcpy(&k, p, 4);
+            memcpy(&off, p + 4, 4);
+            if (k < 3) {
+                memcpy(vram[k] + off, p + 8, 256);
+            }
+            break;
+        }
+        case REC_TAKE:
+            memcpy(&take, p, n < sizeof(take) ? n : sizeof(take));
+            memcpy(NitroPort_IoReg, take.io, sizeof(take.io));
+            memcpy(NitroPort_Pltt, take.pltt, sizeof(take.pltt));
+            memcpy(NitroPort_Oam, take.oam, sizeof(take.oam));
+            memcpy(sCircles[0], take.circles, sizeof(take.circles));
+            sRecPlaySt = &take;
+            {
+                /* (the lines' registers: the recording's, as the take reads
+                 * them; the live ones put back after) */
+                int wasActive = NitroPort_LineRegs.active;
+
+                NitroPort_LineRegs.active = 0;
+                t = ClockNow();
+                NitroPort_Render2DTakeState(0);
+                out[3] += ClockNow() - t;
+                NitroPort_LineRegs.active = wasActive;
+                sState[0].lines = take.lines;
+                if (take.lines) {
+                    memcpy(sState[0].lineRegs, take.lineRegs, sizeof(take.lineRegs));
+                }
+            }
+            sRecPlaySt = NULL;
+            break;
+        case REC_SPLIT:
+            memcpy(&split, p, n < sizeof(split) ? n : sizeof(split));
+            split.over = over;
+            split.overAlpha = alpha;
+            split.gpuObj = split.gpuObj != NULL ? gpuObj : NULL;
+            split.gpuObjAtlas = split.gpuObjAtlas != NULL ? gpuAtlas : NULL;
+            break;
+        case REC_SPLIT + 16: {
+            RecSplitExtra x;
+
+            memset(&x, 0, sizeof(x));
+            memcpy(&x, p, n < sizeof(x) ? n : sizeof(x));
+            sSmoothObjs[0] = x.smoothObjs;
+            memcpy(sOamMoveTold, x.oamMoveTold, sizeof(sOamMoveTold));
+            memcpy(sOamMoveX, x.oamMoveX, sizeof(sOamMoveX));
+            memcpy(sOamMoveY, x.oamMoveY, sizeof(sOamMoveY));
+            memcpy(sBgFine, x.bgFine, sizeof(sBgFine));
+            break;
+        }
+        case REC_RESULT: {
+            RecResult r;
+            uint64_t c0 = sCheckTicks[0], d0 = sDrawTicks[0];
+            int drawn, w, h, bad;
+
+            memset(&r, 0, sizeof(r));
+            memcpy(&r, p, n < sizeof(r) ? n : sizeof(r));
+            drawn = SplitIfChanged(0, under, &split);
+            out[4] += sCheckTicks[0] - c0;
+            out[5] += sDrawTicks[0] - d0;
+            w = split.width > W ? split.width : W;
+            h = split.height > H ? split.height : H;
+            bad = synced && (drawn != (r.drawn & 1) || RecHash(under, (size_t)w * h * 2u) != r.underHash ||
+                             RecHash(over, (size_t)w * h * 2u) != r.overHash ||
+                             (r.alphaShown && RecAlphaHash(over, alpha, (size_t)w * h) != r.alphaHash));
+            if ((r.drawn & 1) && !(r.drawn & 0x3E)) {
+                synced = 1;
+            }
+            out[0]++;
+            out[1] += (uint64_t)drawn;
+            out[2] += (uint64_t)bad;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    sDebugRedraw = 1;
 }
 
 unsigned NitroPort_Render2DMasterBright(int engine, int snapshot)

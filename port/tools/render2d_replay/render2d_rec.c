@@ -1,0 +1,386 @@
+/*
+ * render2d_rec: a console recording of engine A's 2D (PORT_2D_RECORD=LR,
+ * 2drec-<frame>.bin: NitroPort_Render2DRecStart) played back through the 2D
+ * renderer, each take and draw as the console had them. Each picture's
+ * hash is checked against the console's, and the renderer's time on the PC
+ * and the console's (from the recording) printed, frame by frame and in all.
+ * The renderer is compiled in here (port_render2d.c included), for its own
+ * state: the windows' circles, the wider screen's lists the take reads.
+ *
+ *   render2d_rec 2drec.bin [loops] [-q]     (build: build_rec.sh)
+ *
+ * loops > 1: the whole recording played that many times (the renderer's
+ * caches start over each time), for a steadier time.
+ * With RENDER2D_REPLAY_BARE (build_rec_arm.sh): rec_entry(data, size)
+ * for arm_profile.py, no output but the count of pictures that differed.
+ */
+#include "port_render2d.c"
+#include "rec_split32.h"
+#ifndef RENDER2D_REPLAY_BARE
+#include <stdio.h>
+#include <stdlib.h>
+#endif   /* (gen_split32.py: the split as the console lays it out) */
+
+/* The console's split (32-bit pointers) into this program's: the parts
+ * between the pointers copied as they are. */
+static void SplitFrom32(NitroRender2DSplit *to, const uint8_t *from)
+{
+#define SEG(a, b) memcpy((char *)to + offsetof(NitroRender2DSplit, a), from + offsetof(RecSplit32, a), \
+                         offsetof(NitroRender2DSplit, b) - offsetof(NitroRender2DSplit, a))
+    const RecSplit32 *f = (const RecSplit32 *)from;
+
+    memset(to, 0, sizeof(*to));
+    memcpy(to, from, offsetof(NitroRender2DSplit, over));
+    SEG(width, gpuObj);
+    memcpy(&to->gpuCircle, from + offsetof(RecSplit32, gpuCircle), sizeof(RecSplit32) - offsetof(RecSplit32, gpuCircle));
+    to->over = f->over ? (uint16_t *)1 : NULL;
+    to->overAlpha = f->overAlpha ? (uint8_t *)1 : NULL;
+    to->gpuObj = f->gpuObj ? (NitroGpuObj *)1 : NULL;
+    to->gpuObjAtlas = f->gpuObjAtlas ? (uint16_t *)1 : NULL;
+#undef SEG
+}
+
+/* ---- the wider screen's lists, as the take had them */
+static const State2D *sRecSt;
+static int sRecWidePictures;
+
+int NitroPort_WidePictures(void) { return sRecWidePictures; }
+/* (the console's built-in pictures: none found here, as most lookups go;
+ * older recordings didn't note their count, taken as some) */
+static int sRecArtCount = 1;
+int NitroPort_WideArtCount(void) { return sRecArtCount; }
+
+int NitroPort_WideWindows(int engine, int bg, NitroWideWindow *out, int max)
+{
+    int n;
+
+    if (sRecSt == NULL || engine != 0) {
+        return 0;
+    }
+    n = sRecSt->nwins[bg] < max ? sRecSt->nwins[bg] : max;
+    memcpy(out, sRecSt->wins[bg], (size_t)n * sizeof(*out));
+    return n;
+}
+uint32_t NitroPort_WideWindowsSerial(void) { return sRecSt != NULL ? sRecSt->winSerial : 0; }
+int NitroPort_WideSplits(int engine, NitroWideSplit *out)
+{
+    if (sRecSt == NULL || engine != 0) {
+        return 0;
+    }
+    memcpy(out, sRecSt->splits, (size_t)sRecSt->nsplits * sizeof(*out));
+    return sRecSt->nsplits;
+}
+int NitroPort_WideParts(int engine, NitroWidePart *out)
+{
+    if (sRecSt == NULL || engine != 0) {
+        return 0;
+    }
+    memcpy(out, sRecSt->parts, (size_t)sRecSt->nparts * sizeof(*out));
+    return sRecSt->nparts;
+}
+
+static uint16_t sUnderD[NITRO_RENDER2D_MAX_H * 512], sOverD[NITRO_RENDER2D_MAX_H * 512];
+static uint8_t sAlphaD[NITRO_RENDER2D_MAX_H * 512];
+static uint16_t sUnderW[NITRO_RENDER2D_MAX_H * 512], sOverW[NITRO_RENDER2D_MAX_H * 512];
+static uint8_t sAlphaW[NITRO_RENDER2D_MAX_H * 512];
+static NitroGpuObj sGpuObjs[NITRO_GPU_OBJ_MAX];
+static uint16_t sGpuAtlas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H];
+static State2D sTake;
+static NitroRender2DSplit sRecSplit;
+static int sSynced;
+/* (--ab: each frame's picture with the 2D's shortcuts off, then on) */
+static int sAbPass;   /* 0 none, 1 recording the reference, 2 comparing */
+static uint32_t sAbHash[4096][3];
+static unsigned sAbBad, sAbFirst = 0xFFFFFFFFu;
+static unsigned sFramesPerPlay = 0xFFFFFFFFu;   /* (set after the first play) */
+
+typedef struct RecStats {
+    unsigned frames, drawn, bad, unsynced, loose, alphaOld, myPartial, myLines, paths[6];
+    double takeUs, checkUs, drawUs, consoleTakeUs, consoleCheckUs, consoleDrawUs, consoleWallUs;
+} RecStats;
+
+#ifndef RENDER2D_REPLAY_BARE
+#include <stdio.h>
+#include <time.h>
+static uint64_t HostClock(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;   /* (ns) */
+}
+#define CONSOLE_TICKS_US 268.111856   /* (svcGetSystemTick: 268 MHz) */
+static int sQuiet;
+
+#endif
+
+/* The recording played once; 0 or the pictures that differed. */
+static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
+{
+    size_t at = 8;
+    unsigned char *const vram[3] = { NitroPort_BgVram, NitroPort_ObjVram, NitroPort_LcdcVram };
+    uint64_t takeT = 0;
+    int drawnNow = 0;
+    uint64_t t0 = 0;
+
+    while (at + 8 <= size) {
+        uint32_t type, n;
+        const uint8_t *p;
+
+        memcpy(&type, data + at, 4);
+        memcpy(&n, data + at + 4, 4);
+        p = data + at + 8;
+        at += 8 + ((n + 3u) & ~3u);
+        if (at > size) {
+            break;
+        }
+        switch (type) {
+        case REC_VRAM: {
+            uint32_t k, off;
+
+            memcpy(&k, p, 4);
+            memcpy(&off, p + 4, 4);
+            memcpy(vram[k] + off, p + 8, 256);
+            break;
+        }
+        case REC_TAKE:
+            memcpy(&sTake, p, sizeof(sTake));
+            memcpy(NitroPort_IoReg, sTake.io, sizeof(sTake.io));
+            memcpy(NitroPort_Pltt, sTake.pltt, sizeof(sTake.pltt));
+            memcpy(NitroPort_Oam, sTake.oam, sizeof(sTake.oam));
+            NitroPort_LineRegs.active = sTake.lines;
+            memcpy(NitroPort_LineRegs.regs[0], sTake.lineRegs, sizeof(sTake.lineRegs));
+            memcpy(sCircles[0], sTake.circles, sizeof(sTake.circles));
+            sRecSt = &sTake;
+            t0 = ClockNow();
+            NitroPort_Render2DTakeState(0);
+            takeT += ClockNow() - t0;
+            break;
+        case REC_SPLIT: {
+            int wide;
+
+            if (sizeof(void *) == 4) {
+                memcpy(&sRecSplit, p, sizeof(sRecSplit));
+            } else {
+#ifndef RENDER2D_REPLAY_BARE
+                if (n != sizeof(RecSplit32)) {
+                    fprintf(stderr, "the split's %u bytes, not %u: built from another header\n", n,
+                            (unsigned)sizeof(RecSplit32));
+                    exit(1);
+                }
+#endif
+                SplitFrom32(&sRecSplit, p);
+            }
+            wide = sRecSplit.width > W;
+            sRecSplit.over = wide ? sOverW : sOverD;
+            sRecSplit.overAlpha = wide ? sAlphaW : sAlphaD;
+            if (sRecSplit.gpuObj != NULL) {
+                sRecSplit.gpuObj = sGpuObjs;
+            }
+            if (sRecSplit.gpuObjAtlas != NULL) {
+                sRecSplit.gpuObjAtlas = sGpuAtlas;
+            }
+            break;
+        }
+        case REC_SPLIT + 16: {
+            RecSplitExtra xx, *x = &xx;
+
+            memset(&xx, 0, sizeof(xx));
+            xx.wideArtCount = 1;
+            memcpy(&xx, p, n < sizeof(xx) ? n : sizeof(xx));
+            sRecArtCount = xx.wideArtCount;
+
+            sSmoothObjs[0] = x->smoothObjs;
+            sRecWidePictures = x->widePictures;
+            memcpy(sOamMoveTold, x->oamMoveTold, sizeof(sOamMoveTold));
+            memcpy(sOamMoveX, x->oamMoveX, sizeof(sOamMoveX));
+            memcpy(sOamMoveY, x->oamMoveY, sizeof(sOamMoveY));
+            memcpy(sBgFine, x->bgFine, sizeof(sBgFine));
+            break;
+        }
+        case REC_RESULT: {
+            RecResult r, mine;
+            uint64_t c0 = sCheckTicks[0], d0 = sDrawTicks[0];
+            uint16_t *under = sRecSplit.width > W ? sUnderW : sUnderD;
+            int w, h, bad;
+
+            memset(&r, 0, sizeof(r));
+            memcpy(&r, p, n < sizeof(r) ? n : sizeof(r));
+            {
+                unsigned part0 = NitroPort_Render2DPartial[0], lines0 = sObjLinesA;
+
+                drawnNow = NitroPort_Render2DSplitIfChanged(0, under, &sRecSplit);
+                st->myPartial += NitroPort_Render2DPartial[0] != part0;
+                st->myLines += sObjLinesA != lines0;
+            }
+            w = sRecSplit.width > W ? sRecSplit.width : W;
+            h = sRecSplit.height > H ? sRecSplit.height : H;
+            mine.underHash = RecHash(under, (size_t)w * h * 2u);
+            mine.overHash = RecHash(sRecSplit.over, (size_t)w * h * 2u);
+            mine.alphaHash = r.alphaShown ? RecAlphaHash(sRecSplit.over, sRecSplit.overAlpha, (size_t)w * h)
+                                          : RecHash(sRecSplit.overAlpha, (size_t)w * h);
+            if (sAbPass && st->frames < 4096) {
+                uint32_t hu = RecHash(under, (size_t)w * h * 2u), ho = RecHash(sRecSplit.over, (size_t)w * h * 2u),
+                         ha = RecAlphaHash(sRecSplit.over, sRecSplit.overAlpha, (size_t)w * h);
+
+                if (sAbPass == 1) {
+                    sAbHash[st->frames][0] = hu;
+                    sAbHash[st->frames][1] = ho;
+                    sAbHash[st->frames][2] = ha;
+                } else if (sAbHash[st->frames][0] != hu || sAbHash[st->frames][1] != ho || sAbHash[st->frames][2] != ha) {
+                    sAbBad++;
+                    if (sAbFirst == 0xFFFFFFFFu) {
+                        sAbFirst = st->frames + 1;
+                    }
+                }
+            }
+            /* (the first: the console's picture from before the recording,
+             * drawn here whole) */
+            if (st->frames % sFramesPerPlay == 0) {
+                sSynced = 0;
+            }
+            bad = sSynced &&
+                  ((drawnNow != (r.drawn & 1)) || mine.underHash != r.underHash || mine.overHash != r.overHash ||
+                   (r.alphaShown && mine.alphaHash != r.alphaHash));
+            st->alphaOld += sSynced && !r.alphaShown && mine.alphaHash != r.alphaHash;
+            /* (compared from the console's first picture drawn whole on:
+             * before it, its picture had parts from before the recording) */
+            if ((r.drawn & 1) && !(r.drawn & 0x3E)) {
+                sSynced = 1;
+            }
+            st->unsynced += !sSynced;
+            st->loose += st->frames % sFramesPerPlay != 0 && !sSynced &&
+                         ((drawnNow != (r.drawn & 1)) || mine.underHash != r.underHash || mine.overHash != r.overHash);
+            st->frames++;
+            st->drawn += (unsigned)drawnNow;
+            st->bad += (unsigned)bad;
+            {
+                int k;
+
+                for (k = 1; k < 6; k++) {
+                    st->paths[k] += (r.drawn >> k) & 1;
+                }
+            }
+#ifndef RENDER2D_REPLAY_BARE
+            {
+                double take = takeT / 1000.0, check = (sCheckTicks[0] - c0) / 1000.0,
+                       draw = (sDrawTicks[0] - d0) / 1000.0;
+
+                st->takeUs += take;
+                st->checkUs += check;
+                st->drawUs += draw;
+                st->consoleTakeUs += r.takeTicks / CONSOLE_TICKS_US;
+                st->consoleCheckUs += r.checkTicks / CONSOLE_TICKS_US;
+                st->consoleDrawUs += r.drawTicks / CONSOLE_TICKS_US;
+                st->consoleWallUs += r.wallTicks / CONSOLE_TICKS_US;
+                if (!sQuiet) {
+                    printf("%4u %s%s%s%s%s%s %s  console take %6.0f check %6.0f draw %6.0f us | pc take %5.0f check %5.0f "
+                           "draw %5.0f us  %dx%d\n",
+                           st->frames, drawnNow ? "D" : ".", (r.drawn & 2) ? "p" : "-", (r.drawn & 4) ? "o" : "-",
+                           (r.drawn & 8) ? "s" : "-", (r.drawn & 16) ? "a" : "-", (r.drawn & 32) ? "y" : "-",
+                           bad ? (mine.underHash != r.underHash ? (mine.overHash != r.overHash ? "DuO " : "Du  ")
+                                                         : mine.overHash != r.overHash ? "DO  " : drawnNow != (r.drawn & 1) ? "Dd  " : "Da  ")
+                               : "ok  ", r.takeTicks / CONSOLE_TICKS_US, r.checkTicks / CONSOLE_TICKS_US,
+                           r.drawTicks / CONSOLE_TICKS_US, take, check, draw, w, h);
+                }
+            }
+#endif
+            takeT = 0;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return st->bad;
+}
+
+#ifdef RENDER2D_REPLAY_BARE
+unsigned long rec_entry(const uint8_t *data, unsigned long size)
+{
+    RecStats st;
+
+    memset(&st, 0, sizeof(st));
+    return Play(data, size, &st);
+}
+#else
+#include <stdlib.h>
+int main(int argc, char **argv)
+{
+    FILE *f;
+    uint8_t *data;
+    long size;
+    int loops = 1, i;
+    RecStats st;
+
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s 2drec.bin [loops] [-q]\n", argv[0]);
+        return 2;
+    }
+    for (i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-q") == 0) {
+            sQuiet = 1;
+        } else {
+            loops = atoi(argv[i]);
+        }
+    }
+    f = fopen(argv[1], "rb");
+    if (f == NULL) {
+        perror(argv[1]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = malloc((size_t)size);
+    if (data == NULL || fread(data, 1, (size_t)size, f) != (size_t)size || memcmp(data, "P2D2REC1", 8) != 0) {
+        fprintf(stderr, "can't read %s\n", argv[1]);
+        return 1;
+    }
+    fclose(f);
+    NitroPort_Render2DSetClock(HostClock);
+    if (getenv("REC_AB") != NULL) {
+        /* (REC_AB=1: the old way's pictures, then the shortcuts', compared
+         * frame by frame: under, over, and the alphas of over's shown
+         * pixels) */
+        int pass;
+
+        for (pass = 1; pass <= 2; pass++) {
+            NitroPort_Render2DFast = pass == 2;
+            sAbPass = pass;
+            memset(&st, 0, sizeof(st));
+            memset(NitroPort_BgVram, 0, 0x80000);
+            memset(NitroPort_ObjVram, 0, 0x40000);
+            memset(NitroPort_LcdcVram, 0, 0xA4000);
+            sDebugRedraw = 1;
+            sQuiet = 1;
+            Play(data, (size_t)size, &st);
+            printf("ab pass %d (shortcuts %s): drawn %u, partial %u\n", pass, pass == 2 ? "on" : "off", st.drawn,
+                   st.myPartial);
+        }
+        printf("ab: %u frames differ between the old way and the shortcuts (first %d)\n", sAbBad,
+               sAbBad ? (int)sAbFirst : -1);
+        return sAbBad != 0;
+    }
+    memset(&st, 0, sizeof(st));
+    for (i = 0; i < loops; i++) {
+        /* (each play from nothing, as the console's first take: its VRAM
+         * blocks the recording's first) */
+        memset(NitroPort_BgVram, 0, 0x80000);
+        memset(NitroPort_ObjVram, 0, 0x40000);
+        memset(NitroPort_LcdcVram, 0, 0xA4000);
+        Play(data, (size_t)size, &st);
+        sQuiet = 1;
+        sFramesPerPlay = st.frames;
+    }
+    printf("frames %u, drawn %u (partial %u, sprites' lines %u, sprites only %u, alphas %u, BLDY %u), differing %u (%u before a whole picture, of them %u differing; %u alphas differing, an older recording's: all pixels')\n",
+           st.frames, st.drawn, st.paths[1], st.paths[2], st.paths[3], st.paths[4], st.paths[5], st.bad, st.unsynced, st.loose, st.alphaOld);
+    printf("here: partial %u, sprites' lines %u\n", st.myPartial, st.myLines);
+    printf("console (one play), ms a take+draw: take %.2f check %.2f draw %.2f (wall %.2f)\n",
+           st.consoleTakeUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleCheckUs / 1000.0 / (st.frames ? st.frames : 1),
+           st.consoleDrawUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleWallUs / 1000.0 / (st.frames ? st.frames : 1));
+    printf("pc, us a take+draw: take %.1f check %.1f draw %.1f\n", st.takeUs / st.frames, st.checkUs / st.frames,
+           st.drawUs / st.frames);
+    return st.bad != 0;
+}
+#endif
