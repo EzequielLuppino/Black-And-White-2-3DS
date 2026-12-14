@@ -210,6 +210,11 @@ void NitroPort_SoundAlarmStop(int no)
     }
 }
 
+/* (the [sndparts] line) NitroPort_SoundRender's time by its parts, in
+ * ticks: waiting for the lock, the driver's commands, the mix, the
+ * sequencer's ticks; and the mixes' frames and channels */
+extern uint64_t NitroPort_SoundParts[12];   /* (port_sound_chip.c's) */
+
 static void sound_tick(void)
 {
     unsigned i;
@@ -266,11 +271,22 @@ void NitroPort_SoundRender(int16_t *stereo, size_t frames)
 
         uint64_t h0;
 
-        sound_lock();
-        h0 = NitroPortPlatform_Ticks();
+        {
+            uint64_t w0 = NitroPortPlatform_Ticks();
+
+            sound_lock();
+            h0 = NitroPortPlatform_Ticks();
+            NitroPort_SoundParts[0] += h0 - w0;
+        }
         if (sCount) {
             N7_SND_CommandProc();
             N7_SND_UpdateSharedWork();
+        }
+        {
+            uint64_t t1 = NitroPortPlatform_Ticks();
+
+            NitroPort_SoundParts[1] += t1 - h0;
+            h0 = t1;
         }
         /* Samples until the one that reaches the next tick, included. */
         toTick = (SOUND_TICK_SAMPLES - sTickPhase + SOUND_BUS_CLOCK - 1u) / SOUND_BUS_CLOCK;
@@ -279,10 +295,19 @@ void NitroPort_SoundRender(int16_t *stereo, size_t frames)
             n = (size_t)toTick;
         }
         NitroSound_Mix(&sChip, stereo + 2u * done, n);
+        {
+            uint64_t t2 = NitroPortPlatform_Ticks();
+
+            NitroPort_SoundParts[2] += t2 - h0;
+            NitroPort_SoundParts[4] += n;
+            h0 = t2;
+        }
         sTickPhase += SOUND_BUS_CLOCK * (uint64_t)n;
         if (sTickPhase >= SOUND_TICK_SAMPLES) {
             sTickPhase -= SOUND_TICK_SAMPLES;
             sound_tick();
+            NitroPort_SoundParts[3] += NitroPortPlatform_Ticks() - h0;
+            NitroPort_SoundParts[5]++;
         }
         {
             uint64_t h = NitroPortPlatform_Ticks() - h0;

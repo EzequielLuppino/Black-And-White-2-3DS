@@ -35,6 +35,7 @@
 #include "nitro_port_gx3d.h"
 #include "nitro_port_gx3d_texture.h"
 #include "nitro_port_wide.h"
+#include <nitro_port_sound_chip.h>
 #include "port_compose.h"
 #include "port_pica.h"
 #include "port_osd.h"
@@ -1768,6 +1769,40 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                       (unsigned long)(sPerf2dDrawE[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
         memset(sPerf2dCheckE, 0, sizeof(sPerf2dCheckE));
         memset(sPerf2dDrawE, 0, sizeof(sPerf2dDrawE));
+        {
+            /* (port_snd.c's NitroPort_SoundParts: the sound's time by its
+             * parts, whole microseconds a frame) */
+            extern uint64_t NitroPort_SoundParts[12];
+            extern uint32_t NitroSound_CacheStats[10];
+            extern uint32_t NitroSound_CacheBytes(void);
+            uint64_t sp[12];
+            int k;
+
+            for (k = 0; k < 12; k++) {
+                sp[k] = __atomic_exchange_n(&NitroPort_SoundParts[k], 0u, __ATOMIC_ACQ_REL);
+            }
+            NitroPort_Log("[sndparts] us a frame: lock wait %lu, driver commands %lu, mix %lu, sequencer ticks %lu "
+                          "(%lu ticks); frames mixed %lu, channel-frames %lu (PCM8 %lu, PCM16 %lu, ADPCM %lu, PSG %lu), "
+                          "frames captured %lu; ADPCM cache: blocks %lu from it, %lu not, %lu fills; misses: not "
+                          "clean %lu, too long %lu (longest %lu), none %lu, state %lu, end %lu, written %lu; %lu KB in it",
+                          (unsigned long)(sp[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sp[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sp[2] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sp[3] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW), (unsigned long)sp[5],
+                          (unsigned long)sp[4], (unsigned long)sp[6], (unsigned long)sp[8], (unsigned long)sp[9],
+                          (unsigned long)sp[10], (unsigned long)sp[11], (unsigned long)sp[7],
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[0], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[1], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[2], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[3], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[4], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[9], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[5], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[6], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[7], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[8], 0u, __ATOMIC_ACQ_REL),
+                          (unsigned long)(NitroSound_CacheBytes() / 1024u));
+        }
         sPerf2dDrawSum = sPerf2dDrawMax = 0;
         sPerf2dObjSum = sPerf2dObjMax = 0;
         sPerfPreSum[0] = sPerfPreMax[0] = 0;
@@ -7247,6 +7282,50 @@ int main(int argc, char **argv)
                                                   : ": a New 3DS, 804 MHz");
 #if PORT_DEBUG
     Bench2D();
+    if (getenv("PORT_SND_BENCH") != NULL) {
+        /* (PORT_SND_BENCH=1: the mixer alone, NitroSound_Bench's made-up
+         * load, 2 s of 16 channels at 16384 frames a second, here above
+         * every thread: the old way and the new, each format) */
+        extern volatile int NitroSound_Fast;
+        static NitroSoundChip chip;
+        uint8_t *data = malloc(65536);
+        unsigned format;
+        int fast;
+
+        if (data != NULL) {
+            s32 was = 0;
+
+            svcGetThreadPriority(&was, CUR_THREAD_HANDLE);
+            svcSetThreadPriority(CUR_THREAD_HANDLE, 0x18);
+            static const unsigned kFormats[4] = { 2u | 16u, 2u, 1u | 16u, 0u | 16u };   /* (16: no rewrites) */
+            unsigned f;
+
+            for (f = 0; f < 4; f++) {
+                format = kFormats[f];
+                for (fast = 1; fast >= 0; fast--) {
+                    u32 x = 12345u, i, h;
+                    u64 t;
+
+                    for (i = 0; i < 65536; i++) {
+                        x = x * 1664525u + 1013904223u;
+                        data[i] = (uint8_t)(x >> 24);
+                    }
+                    NitroSound_Fast = fast;
+                    t = svcGetSystemTick();
+                    h = NitroSound_Bench(&chip, format, data, 65536, 16384u, 16384u * 2u, 1);
+                    t = svcGetSystemTick() - t;
+                    NitroPort_Log("[sndbench] format %u%s (%s): %lu us for 2 s of 16 channels (checksum %08lx)",
+                                  format & 3u, (format & 16u) ? "" : " with its data written again now and then",
+                                  fast ? "new" : "old", (unsigned long)(t / (SYSCLOCK_ARM11 / 1000000)),
+                                  (unsigned long)h);
+                }
+            }
+            NitroSound_Fast = 1;
+            svcSetThreadPriority(CUR_THREAD_HANDLE, was);
+            free(data);
+            LogFlush();
+        }
+    }
 #endif
     /* The sound's output rate: half as an Old 3DS, where the mixing took
      * 22 ms of core 1's in a 56 ms frame in the field (2026-12-09);

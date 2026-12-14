@@ -10,6 +10,7 @@
 #include <nitro_port_sound_chip.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SOUND_CLOCK 16756991ull
@@ -22,6 +23,8 @@
 #define REG_LENGTH  12u
 
 volatile uint8_t NitroPort_SoundRegisters[NITRO_SOUND_REG_SIZE];
+/* (port_snd.c's [sndparts] counters: kept here, where the mix adds to them) */
+uint64_t NitroPort_SoundParts[12];   /* (8-11: channel-frames of PCM8, PCM16, ADPCM, PSG/noise) */
 
 static unsigned char reg8(unsigned offset)
 {
@@ -345,6 +348,364 @@ static int32_t voice_mix(Channel *c, int32_t *left, int32_t *right)
     return scaled;
 }
 
+/* (NitroSound_Fast) ADPCM's step as tables: each step index's change for
+ * each code's three magnitude bits (the sum the decoder makes of the step's
+ * shifts), and the index after each code. The same numbers, worked out
+ * once. 0: the decoder as before (an A/B; debug builds). */
+volatile int NitroSound_Fast = 1;
+static uint16_t sAdpcmDiff[89][8];
+static uint8_t sAdpcmNext[89][8];
+static int sAdpcmTables;
+
+/* x / 127 as C has it (toward zero), for |x| <= 32768 * 127 + 1 (a sample
+ * times a volume or a pan: checked for every such x, 2026-12-14): a multiply
+ * and shift, which GCC left a division call in mix_adpcm_cached. */
+static inline int32_t div127(int32_t x)
+{
+    return (int32_t)(((int64_t)x * 0x81020409LL) >> 38) + (x < 0);
+}
+
+static void adpcm_tables(void)
+{
+    int i, code;
+
+    for (i = 0; i < 89; i++) {
+        for (code = 0; code < 8; code++) {
+            int32_t st = sStep[i], change = st >> 3, next = i + sIndexDelta[code];
+
+            if (code & 1) change += st >> 2;
+            if (code & 2) change += st >> 1;
+            if (code & 4) change += st;
+            sAdpcmDiff[i][code] = (uint16_t)change;
+            sAdpcmNext[i][code] = (uint8_t)(next < 0 ? 0 : next > 88 ? 88 : next);
+        }
+    }
+    sAdpcmTables = 1;
+}
+
+/* (NitroSound_Fast) ADPCM samples decoded once: an instrument's sample is
+ * played again and again, and its decoding is a function of its bytes
+ * alone. Each entry: for every sample index the decoder's state after it
+ * (the value and the step index), and a copy of the bytes it was decoded
+ * from. A block of a channel's frames is mixed from it only when the
+ * channel's decoder is at the entry's state where it is, and the bytes the
+ * block goes on to read are the copy's: what decoding them would give, the
+ * same; else (a stream's data written again, a sound's end) as before. */
+#define ADPCM_CACHE_SLOTS 48
+#define ADPCM_CACHE_BUDGET (2560u * 1024u)   /* (the field's and a battle's samples: [sndparts]) */
+#define ADPCM_CACHE_MAX_SAMPLES 32768u   /* (an instrument's, up to ~24500 in BW2; a longer one decoded as it plays) */
+typedef struct AdpcmCached {
+    uint32_t source, nSamples, nBytes, lastUse;
+    int16_t *value;
+    uint8_t *stepIndex;
+    uint8_t *bytes;
+    uint8_t unstable;   /* (its data was found written again: not decoded again) */
+} AdpcmCached;
+static AdpcmCached sAdpcmCache[ADPCM_CACHE_SLOTS];
+static uint32_t sAdpcmCacheBytes, sAdpcmCacheClock;
+/* (the [sndparts] line, debug: blocks from the cache, blocks not, fills;
+ * the misses by why: the decoder not from the data's start, no entry for a
+ * sample too long, none met midway, the decoder's state not the entry's,
+ * the block reaching the sound's end, the data written again; the longest
+ * sample too long) */
+uint32_t NitroSound_CacheStats[10];
+uint32_t NitroSound_CacheBytes(void)
+{
+    return sAdpcmCacheBytes;
+}
+
+static uint32_t adpcm_entry_bytes(uint32_t nSamples, uint32_t nBytes)
+{
+    return nSamples * 3u + nBytes;
+}
+
+static void adpcm_cache_drop(AdpcmCached *e)
+{
+    if (e->value != NULL) {
+        sAdpcmCacheBytes -= adpcm_entry_bytes(e->nSamples, e->nBytes);
+    }
+    free(e->value);
+    free(e->stepIndex);
+    free(e->bytes);
+    e->value = NULL;
+    e->stepIndex = NULL;
+    e->bytes = NULL;
+}
+
+static void adpcm_cache_clear(void)
+{
+    unsigned k;
+
+    for (k = 0; k < ADPCM_CACHE_SLOTS; ++k) {
+        adpcm_cache_drop(&sAdpcmCache[k]);
+        memset(&sAdpcmCache[k], 0, sizeof(sAdpcmCache[k]));
+    }
+    sAdpcmCacheBytes = 0;
+}
+
+/* The channel's sample's entry: found, or made (decoded from its bytes as
+ * they are), or NULL (too long, its data unstable, no memory). */
+static AdpcmCached *adpcm_cache_get(const Channel *c, int mayFill)
+{
+    AdpcmCached *e, *oldest = NULL;
+    uint32_t nSamples = c->nSamples, nBytes = c->endByte, need, j;
+    int32_t predictor, stepIndex;
+    unsigned k;
+
+    for (k = 0; k < ADPCM_CACHE_SLOTS; ++k) {
+        e = &sAdpcmCache[k];
+        if (e->source == c->sourceAddr && e->nSamples == nSamples && (e->value != NULL || e->unstable)) {
+            e->lastUse = ++sAdpcmCacheClock;
+            return e->unstable ? NULL : e;
+        }
+    }
+    if (!mayFill || nSamples < 2u || nSamples > ADPCM_CACHE_MAX_SAMPLES || nBytes < 4u + (nSamples - 1u + 1u) / 2u) {
+        return NULL;
+    }
+    need = adpcm_entry_bytes(nSamples, nBytes);
+    if (need > ADPCM_CACHE_BUDGET) {
+        return NULL;
+    }
+    while (sAdpcmCacheBytes + need > ADPCM_CACHE_BUDGET) {
+        /* (room made: the entry used longest ago dropped) */
+        AdpcmCached *lru = NULL;
+
+        for (k = 0; k < ADPCM_CACHE_SLOTS; ++k) {
+            e = &sAdpcmCache[k];
+            if (e->value != NULL && (lru == NULL || e->lastUse < lru->lastUse)) {
+                lru = e;
+            }
+        }
+        if (lru == NULL) {
+            return NULL;
+        }
+        adpcm_cache_drop(lru);
+        memset(lru, 0, sizeof(*lru));
+    }
+    for (k = 0; k < ADPCM_CACHE_SLOTS && oldest == NULL; ++k) {
+        if (sAdpcmCache[k].value == NULL && !sAdpcmCache[k].unstable) {
+            oldest = &sAdpcmCache[k];   /* (a free slot) */
+        }
+    }
+    if (oldest == NULL) {
+        /* (none: the slot used longest ago, an unstable one's too) */
+        for (k = 0; k < ADPCM_CACHE_SLOTS; ++k) {
+            e = &sAdpcmCache[k];
+            if (oldest == NULL || e->lastUse < oldest->lastUse) {
+                oldest = e;
+            }
+        }
+        adpcm_cache_drop(oldest);
+        memset(oldest, 0, sizeof(*oldest));
+    }
+    if (!sAdpcmTables) {
+        adpcm_tables();
+    }
+    e = oldest;
+    e->value = malloc(nSamples * sizeof(int16_t));
+    e->stepIndex = malloc(nSamples);
+    e->bytes = malloc(nBytes);
+    if (e->value == NULL || e->stepIndex == NULL || e->bytes == NULL) {
+        free(e->value);
+        free(e->stepIndex);
+        free(e->bytes);
+        memset(e, 0, sizeof(*e));
+        return NULL;
+    }
+    memcpy(e->bytes, c->source, nBytes);
+    predictor = pcm16(e->bytes, 0);
+    stepIndex = e->bytes[2] <= 88 ? e->bytes[2] : 88;
+    e->value[0] = (int16_t)predictor;
+    e->stepIndex[0] = (uint8_t)stepIndex;
+    for (j = 1; j < nSamples; ++j) {
+        uint8_t byte = e->bytes[4u + (j - 1u) / 2u];
+        unsigned code = ((j - 1u) & 1u) ? byte >> 4 : byte & 15u;
+        int32_t diff = sAdpcmDiff[stepIndex][code & 7u];
+
+        predictor += (code & 8u) ? -diff : diff;
+        predictor = predictor < INT16_MIN ? INT16_MIN : predictor > INT16_MAX ? INT16_MAX : predictor;
+        stepIndex = sAdpcmNext[stepIndex][code & 7u];
+        e->value[j] = (int16_t)predictor;
+        e->stepIndex[j] = (uint8_t)stepIndex;
+    }
+    e->source = c->sourceAddr;
+    e->nSamples = nSamples;
+    e->nBytes = nBytes;
+    e->lastUse = ++sAdpcmCacheClock;
+    sAdpcmCacheBytes += need;
+    NitroSound_CacheStats[2]++;
+    return e;
+}
+
+/* A block from the cache, when it can be (1); else 0, nothing done. */
+static inline __attribute__((always_inline)) int mix_adpcm_cached(Channel *c, int32_t *L, int32_t *R, int32_t *values,
+                                                                  size_t frames, const int interpolate, const int keep)
+{
+    NitroSoundVoice *v = c->v;
+    const int32_t volume = c->volume, panL = 127 - c->pan, panR = c->pan;
+    const unsigned shift = c->shift;
+    const uint32_t stepFrac = (uint32_t)c->step, stepInt = (uint32_t)(c->step >> 32);
+    uint32_t frac = (uint32_t)v->phase, index = v->sampleIndex, index0 = index, total;
+    const int16_t *value;
+    int32_t cur, last;
+    AdpcmCached *e;
+    size_t i;
+
+    if (!v->adpcmClean || v->adpcmSource != c->sourceAddr) {
+        NitroSound_CacheStats[3]++;
+        return 0;
+    }
+    /* (made only as a sound starts: one met midway, or one that's too
+     * long, decoded as it plays) */
+    e = adpcm_cache_get(c, index == 0u);
+    if (e == NULL) {
+        if (c->nSamples > ADPCM_CACHE_MAX_SAMPLES) {
+            NitroSound_CacheStats[4]++;
+            if (c->nSamples > NitroSound_CacheStats[9]) {
+                NitroSound_CacheStats[9] = c->nSamples;
+            }
+        } else {
+            NitroSound_CacheStats[5]++;
+        }
+        return 0;
+    }
+    if (index >= e->nSamples || v->predictor != e->value[index] || v->stepIndex != (int32_t)e->stepIndex[index]) {
+        NitroSound_CacheStats[6]++;
+        return 0;
+    }
+    /* (the samples the block goes through: none past the sound's end, and
+     * the bytes they're decoded from as the entry has them) */
+    total = (uint32_t)(((uint64_t)frac + (uint64_t)frames * c->step) >> 32);
+    if (index + total >= e->nSamples) {
+        NitroSound_CacheStats[7]++;
+        return 0;
+    }
+    if (total) {
+        uint32_t lo = 4u + index / 2u, hi = 4u + (index + total - 1u) / 2u;
+
+        if (memcmp(c->source + lo, e->bytes + lo, hi - lo + 1u) != 0) {
+            /* (written again: a stream; not from the cache any more) */
+            adpcm_cache_drop(e);
+            e->unstable = 1;
+            NitroSound_CacheStats[8]++;
+            return 0;
+        }
+    }
+    value = e->value;
+    cur = v->predictor;
+    last = v->lastSample;
+    for (i = 0; i < frames; ++i) {
+        int32_t scaled = div127((interpolate ? lerp(last, cur, frac) : cur) * volume);
+        uint32_t next = frac + stepFrac, advances = stepInt + (next < frac);
+
+        scaled >>= shift;
+        if (keep) values[i] = scaled;
+        L[i] += div127(scaled * panL);
+        R[i] += div127(scaled * panR);
+        frac = next;
+        if (advances) {
+            index += advances;
+            last = value[index - 1u];
+            cur = value[index];
+        }
+    }
+    if (v->adpcmClean && c->loopAt > index0 && c->loopAt <= index) {
+        /* (the loop start gone through: its state noted, as decoding does) */
+        v->loopSaved = 1;
+        v->loopSource = c->sourceAddr;
+        v->loopAt = c->loopAt;
+        v->loopPredictor = value[c->loopAt];
+        v->loopStepIndex = e->stepIndex[c->loopAt];
+    }
+    v->sampleIndex = index;
+    v->predictor = cur;
+    v->stepIndex = e->stepIndex[index];
+    v->phase = frac;
+    v->lastSample = last;
+    return 1;
+}
+
+/* mix_block's ADPCM, the same samples: the position a 32-bit fraction and
+ * whole steps (the step under 2048 samples a frame, the position under
+ * one: as the caller checks), the decoder from the tables, and a loop of
+ * its own for each of interpolate and values. About 40% fewer instructions
+ * a sample than before (port/tools/snd_bench), the sound most of core 1's
+ * time on an Old 3DS: 2026-12-14. */
+static inline __attribute__((always_inline)) void mix_adpcm(Channel *c, int32_t *L, int32_t *R, int32_t *values,
+                                                            size_t frames, const int interpolate, const int keep)
+{
+    NitroSoundVoice *v = c->v;
+    const int32_t volume = c->volume, panL = 127 - c->pan, panR = c->pan;
+    const unsigned shift = c->shift;
+    const uint32_t stepFrac = (uint32_t)c->step, stepInt = (uint32_t)(c->step >> 32);
+    const uint8_t *source = c->source;
+    const uint32_t nSamples = c->nSamples, loopAt = c->loopAt;
+    int saveLoop = v->adpcmClean;   /* (read again after advance_voice, which may change it) */
+    uint32_t frac = (uint32_t)v->phase;
+    uint32_t index = v->sampleIndex;
+    int32_t predictor = v->predictor, stepIndex = v->stepIndex;
+    int32_t last = v->lastSample;
+    size_t i;
+
+    if (!sAdpcmTables) {
+        adpcm_tables();
+    }
+    for (i = 0; i < frames; ++i) {
+        int32_t scaled = ((interpolate ? lerp(last, predictor, frac) : predictor) * volume) / 127;
+        uint32_t next = frac + stepFrac, advances = stepInt + (next < frac);
+
+        scaled >>= shift;
+        if (keep) values[i] = scaled;
+        L[i] += (scaled * panL) / 127;
+        R[i] += (scaled * panR) / 127;
+        frac = next;
+        while (advances) {
+            advances--;
+            index++;
+            if (index >= nSamples) {
+                /* The end: what advance_voice does, with the state written
+                 * back first (the position as the old loop had it: the
+                 * steps still to go above the fraction). */
+                v->sampleIndex = index - 1u;
+                v->predictor = predictor;
+                v->stepIndex = stepIndex;
+                v->phase = (uint64_t)frac | ((uint64_t)advances << 32);
+                v->lastSample = last;
+                advance_voice(c);
+                if (!v->running) return;
+                index = v->sampleIndex;
+                predictor = v->predictor;
+                stepIndex = v->stepIndex;
+                last = v->lastSample;
+                saveLoop = v->adpcmClean;
+                continue;
+            } else {
+                uint32_t nibble = index - 1u;
+                uint8_t byte = source[4u + nibble / 2u];
+                unsigned code = (nibble & 1u) ? byte >> 4 : byte & 15u;
+                int32_t diff = sAdpcmDiff[stepIndex][code & 7u];
+
+                last = predictor;
+                predictor += (code & 8u) ? -diff : diff;
+                predictor = predictor < INT16_MIN ? INT16_MIN : predictor > INT16_MAX ? INT16_MAX : predictor;
+                stepIndex = sAdpcmNext[stepIndex][code & 7u];
+                if (index == loopAt && saveLoop) {
+                    v->loopSaved = 1;
+                    v->loopSource = c->sourceAddr;
+                    v->loopAt = loopAt;
+                    v->loopPredictor = predictor;
+                    v->loopStepIndex = stepIndex;
+                }
+            }
+        }
+    }
+    v->sampleIndex = index;
+    v->predictor = predictor;
+    v->stepIndex = stepIndex;
+    v->phase = frac;
+    v->lastSample = last;
+}
+
 /*
  * A channel's samples for a run of frames, added to L and R: what
  * voice_mix gives frame by frame, with the channel's settings and its
@@ -361,6 +722,26 @@ static void mix_block(Channel *c, int32_t *L, int32_t *R, int32_t *values, size_
     uint64_t phase = v->phase;
     size_t i;
 
+    if (c->format == 2u && c->source && c->nSamples && (c->step >> 32) < 2048u && (v->phase >> 32) == 0u &&
+        NitroSound_Fast) {
+        int cached = c->interpolate ? (values ? mix_adpcm_cached(c, L, R, values, frames, 1, 1)
+                                              : mix_adpcm_cached(c, L, R, NULL, frames, 1, 0))
+                                    : (values ? mix_adpcm_cached(c, L, R, values, frames, 0, 1)
+                                              : mix_adpcm_cached(c, L, R, NULL, frames, 0, 0));
+
+        NitroSound_CacheStats[cached ? 0 : 1]++;
+        if (cached) {
+            return;
+        }
+        if (c->interpolate) {
+            if (values) mix_adpcm(c, L, R, values, frames, 1, 1);
+            else mix_adpcm(c, L, R, NULL, frames, 1, 0);
+        } else {
+            if (values) mix_adpcm(c, L, R, values, frames, 0, 1);
+            else mix_adpcm(c, L, R, NULL, frames, 0, 0);
+        }
+        return;
+    }
     if (c->format == 2u && c->source && c->nSamples) {
         /* ADPCM: the decoder's state kept in registers between samples. */
         const uint8_t *source = c->source;
@@ -552,6 +933,7 @@ static void do_capture(NitroSoundChip *chip, unsigned slot, int32_t signal)
 void NitroSound_Reset(NitroSoundChip *chip, uint32_t outputRate)
 {
     if (!chip) return;
+    adpcm_cache_clear();
     memset(chip, 0, sizeof(*chip));
     memset((void *)NitroPort_SoundRegisters, 0, sizeof(NitroPort_SoundRegisters));
     chip->outputRate = outputRate ? outputRate : NITRO_SOUND_RATE;
@@ -593,6 +975,16 @@ void NitroSound_Mix(NitroSoundChip *chip, int16_t *stereo, size_t frames)
     bypass3 = (control & 0x20u) != 0;
     capturing = ((reg8(0x508u) | reg8(0x509u)) & 128u) ||
                 chip->capture[0].running || chip->capture[1].running;
+    {
+        /* (the [sndparts] line: channels mixed, frames captured) */
+        NitroPort_SoundParts[6] += count * frames;
+        for (k = 0; k < count; ++k) {
+            NitroPort_SoundParts[8 + (channels[k].format & 3u)] += frames;
+        }
+        if (capturing) {
+            NitroPort_SoundParts[7] += frames;
+        }
+    }
 
     if (capturing) {
         /* A channel that reads a capture's buffer (reverb plays the
@@ -695,4 +1087,66 @@ void NitroSound_Mix(NitroSoundChip *chip, int16_t *stereo, size_t frames)
             channels[k].v->previousCtrl = reg32(channels[k].base);
         }
     }
+}
+
+/* (debug: PORT_SND_BENCH, and port/tools/snd_bench for the PC's instruction
+ * count) The mixer alone on a made-up load: 16 channels looping data of
+ * format (0 PCM8, 1 PCM16, 2 ADPCM) at about 32 kHz, mixed to rate frames
+ * a second for frames frames, a stretch of 171 at a time as the port
+ * mixes. The data: bytes bytes at data (the caller's, any content). Returns
+ * a checksum of the output. */
+uint32_t NitroSound_Bench(NitroSoundChip *chip, unsigned format, uint8_t *data, uint32_t bytes, uint32_t rate,
+                          uint32_t frames, int interpolate)
+{
+    int16_t out[171 * 2];
+    uint32_t done = 0, h = 2166136261u;
+    unsigned ch;
+    int rewrites = !(format & 16u);   /* (format's bit 4: the data left alone) */
+
+    format &= 3u;
+    NitroSound_Reset(chip, rate);
+    chip->interpolate = (uint8_t)(interpolate != 0);
+    if (format == 2u && bytes >= 4u) {
+        data[0] = 0;
+        data[1] = 0;
+        data[2] = 20;   /* (a step index) */
+        data[3] = 0;
+    }
+    for (ch = 0; ch < 16u; ++ch) {
+        unsigned base = CHANNEL_BASE(ch);
+        /* (every third one-shot, ending as the data does; the volumes,
+         * volume shifts and pans all different) */
+        uint32_t ctrl = 0x80000000u | ((uint32_t)format << 29) | ((ch % 3u == 2u ? 2u : 1u) << 27) |
+                        ((uint32_t)(ch * 8u) << 16) | ((uint32_t)(ch & 3u) << 8) | (uint32_t)(127u - ch * 7u);
+
+        put32(base + REG_SAD, (uint32_t)(uintptr_t)data);
+        NitroPort_SoundRegisters[base + REG_TIMER] = (uint8_t)(0x10000u - 512u - ch);
+        NitroPort_SoundRegisters[base + REG_TIMER + 1] = (uint8_t)((0x10000u - 512u - ch) >> 8);
+        NitroPort_SoundRegisters[base + REG_LOOP] = 1;   /* (loop from 4 bytes in) */
+        NitroPort_SoundRegisters[base + REG_LOOP + 1] = 0;
+        /* (each its own length, as an instrument's: 8 KB less a little
+         * each, the ends apart) */
+        put32(base + REG_LENGTH, (bytes < 8192u ? bytes : 8192u) / 4u - 1u - ch * 64u);
+        put32(base + REG_CNT, ctrl);
+    }
+    put8(0x501u, 128u);   /* (SOUNDCNT on, the mixer to both sides) */
+    while (done < frames) {
+        uint32_t n = frames - done < 171u ? frames - done : 171u, i;
+
+        NitroSound_Mix(chip, out, n);
+        for (i = 0; i < n * 2u; ++i) {
+            h = (h ^ (uint16_t)out[i]) * 16777619u;
+        }
+        done += n;
+        if (rewrites && (done / 171u) % 97u == 0u && bytes > 4096u) {
+            /* (now and then, as a stream would, some of the data written
+             * again while it plays) */
+            uint32_t used = bytes < 8192u ? bytes : 8192u, at = 4u + (done * 2654435761u) % (used - 516u), k;
+
+            for (k = 0; k < 512u; ++k) {
+                data[at + k] = (uint8_t)(data[at + k] * 5u + 1u);
+            }
+        }
+    }
+    return h;
 }

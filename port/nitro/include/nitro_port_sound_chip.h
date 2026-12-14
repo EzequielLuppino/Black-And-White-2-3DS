@@ -62,6 +62,8 @@ typedef struct NitroSoundChip {
 
 void NitroSound_Reset(NitroSoundChip *chip, uint32_t outputRate);
 void NitroSound_Mix(NitroSoundChip *chip, int16_t *stereo, size_t frames);
+uint32_t NitroSound_Bench(NitroSoundChip *chip, unsigned format, uint8_t *data, uint32_t bytes, uint32_t rate,
+                          uint32_t frames, int interpolate);
 /* The driver is about to set channel ch's enable bit: if it's 0 now (the
  * channel stopped, perhaps just before, and set up again), the channel
  * starts over from its beginning, as on the DS. */
