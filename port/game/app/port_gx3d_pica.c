@@ -1633,7 +1633,7 @@ static int sHelpO3dsPending;   /* (an Old 3DS: the helper on core 1, made at the
  * was held up behind engine B's drawing and the sound, this thread waiting
  * 134 ms for it each time, 78 times in a run, 2026-12-10; this one is below
  * the sound and the geometry's second stage, above engine B's drawing) */
-static s32 sHelpO3dsPrio=0x3F;
+static s32 sHelpO3dsPrio=0x3F,sHelpO3dsPrioLow=0x3F;
 /* (main_3ds.c: the 3D's drawing thread above the game's, an Old 3DS) */
 volatile int NitroPort_PicaGpuFirst;
 void NitroPort_PicaSetHelp1(int on)
@@ -1646,6 +1646,12 @@ u64 NitroPort_PicaHereTicks;
 /* (the [present] line: pieces built by the helper and here, pieces taken
  * back from it, the waits for its last) */
 u32 NitroPort_PicaPieces[2],NitroPort_PicaPiecesTaken;
+/* (the [helper] line, debug) ticks: the helper's pieces' work, here's, the
+ * helper's waking (a job's start to its first piece of it, and the wakes),
+ * the jobs (start to all done, and their count); and the helper's first
+ * piece's place among the job's (its piece number, summed) */
+volatile u64 NitroPort_PicaHelpStat[10];
+static volatile u64 sJobStartTick;
 u64 NitroPort_PicaHelpWaitTicks;
 u32 NitroPort_PicaHelpWaits;
 
@@ -1728,7 +1734,12 @@ static void build_pieces_here(u32 number)
         if(first>=job->n)return;
         last=first+BUILD_PIECE<job->n?first+BUILD_PIECE:job->n;
         __atomic_store_n(&sPieceState[number&1u][first/BUILD_PIECE],(number<<8)|3u,__ATOMIC_SEQ_CST);
-        NitroPort_Gx3dBuildRange(job->scene,job->order,job->at,first,last,job->out,job->depth,0);
+        {
+            u64 t0=svcGetSystemTick();
+            NitroPort_Gx3dBuildRange(job->scene,job->order,job->at,first,last,job->out,job->depth,0);
+            NitroPort_PicaHelpStat[2]+=svcGetSystemTick()-t0;
+            NitroPort_PicaHelpStat[3]++;
+        }
         {
             int32_t lo;
             int span=piece_span(job,first,last,&lo);
@@ -1740,12 +1751,24 @@ static void build_pieces_here(u32 number)
     }
 }
 
+/* (debug: ZR+Y in main_3ds.c) An Old 3DS's vertex helper on core 1 above
+ * everything of the program's there (the sound, the geometry's second
+ * stage: its place since 2026-12-14), or below them as before: an A/B. */
+int NitroPort_PicaHelpBoost(int on)
+{
+    s32 prio=on?0x18:sHelpO3dsPrioLow;
+    if(!sHelpOn || sHelpThread==NULL || !NitroPort_O3dsMode())return -1;
+    svcSetThreadPriority(threadGetHandle(sHelpThread),prio);
+    return (int)prio;
+}
+
 static void help_main(void *arg)
 {
     HelpCtx *ctx=(HelpCtx*)arg;
     NitroGx3dGpuVertex *own=ctx->own;
     float *ownDepth=ctx->ownDepth;
     for(;;){
+        int firstOfJob=1;
         LightEvent_Wait(ctx->go);
         for(;;){
             u32 v=__atomic_fetch_add(&sJobNext,BUILD_PIECE,__ATOMIC_SEQ_CST);
@@ -1753,6 +1776,13 @@ static void help_main(void *arg)
             BuildJob mine=sJob[number&1u];
             int32_t lo;
             int span;
+            u64 t0=svcGetSystemTick();
+            if(firstOfJob && ctx==&sHelpCtx[0]){
+                firstOfJob=0;
+                NitroPort_PicaHelpStat[4]+=t0-sJobStartTick;
+                NitroPort_PicaHelpStat[5]++;
+                NitroPort_PicaHelpStat[8]+=first/BUILD_PIECE;
+            }
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
             /* (a newer job begun since: this one is done, its fields may be
              * the one after's) */
@@ -1775,6 +1805,10 @@ static void help_main(void *arg)
             }
             piece_range(number,piece,mine.depth&&span>0?ownDepth:NULL,span);
             (*ctx->pieces)++;
+            if(ctx==&sHelpCtx[0]){
+                NitroPort_PicaHelpStat[0]+=svcGetSystemTick()-t0;
+                NitroPort_PicaHelpStat[1]++;
+            }
             piece_done(number,piece,last-first);
         }
     }
@@ -1809,6 +1843,19 @@ static void help_init(void)
          * below it: where it was, below the sound and the geometry's
          * second stage on core 1) */
         sHelpO3dsPrio=NitroPort_PicaGpuFirst && prio+3<=0x3F?prio+3:prio;
+        sHelpO3dsPrioLow=sHelpO3dsPrio;
+        /* (above everything of the program's on core 1, the sound and the
+         * geometry's second stage too: a scene's pieces are a burst of ~2
+         * ms, the sound has buffers queued ahead. Below them it was
+         * interrupted mid-piece, 0.3-4 ms a piece where this thread takes
+         * 0.14, woke 0.1-0.9 ms late, and this thread waited for its
+         * pieces: a battle's scene built in 2-8 ms; above them 2.2-2.3,
+         * the helper's share 30 -> 36%, a battle ~1.5 fps faster, no
+         * underrun ([helper], 2026-12-14). PORT_GPU_HELP_HIGH=0: below.) */
+        {
+            const char *hv=getenv("PORT_GPU_HELP_HIGH");
+            if(hv==NULL || atoi(hv)!=0)sHelpO3dsPrio=0x18;
+        }
         sHelpO3dsPending=1;
         sHelp1Tried=1;
         return;
@@ -1870,6 +1917,7 @@ static size_t build_scene(const NitroGx3dScene *scene,NitroGx3dGpuVertex *out,fl
     }
     __atomic_store_n(&sJobDone[k],0u,__ATOMIC_SEQ_CST);
     sJobNumber=number;
+    sJobStartTick=svcGetSystemTick();
     __atomic_store_n(&sJobNext,number<<16,__ATOMIC_SEQ_CST);
     LightEvent_Signal(&sHelpGo);
     if(sHelpThread1 && __atomic_load_n(&sHelp1On,__ATOMIC_RELAXED))LightEvent_Signal(&sHelpGo1);
@@ -1907,6 +1955,8 @@ static size_t build_scene(const NitroGx3dScene *scene,NitroGx3dGpuVertex *out,fl
         }
         NitroPort_PicaHelpWaitTicks+=svcGetSystemTick()-w0;
     }
+    NitroPort_PicaHelpStat[6]+=svcGetSystemTick()-sJobStartTick;
+    NitroPort_PicaHelpStat[7]++;
     if(depth){
         /* (every piece done: their ranges together) */
         float lo=3.0e38f,hi=-3.0e38f;

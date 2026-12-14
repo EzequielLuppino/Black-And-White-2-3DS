@@ -1313,6 +1313,27 @@ static void Probe_Log(unsigned frames)
             }
             extern u32 NitroPort_PicaPieces1;
 
+            {
+                /* (port_gx3d_pica.c's NitroPort_PicaHelpStat: the helper's
+                 * waking and pieces against this thread's, since the last
+                 * line) */
+                extern volatile u64 NitroPort_PicaHelpStat[10];
+                u64 hs[10];
+                int k;
+
+                for (k = 0; k < 10; k++) {
+                    hs[k] = NitroPort_PicaHelpStat[k];
+                    NitroPort_PicaHelpStat[k] = 0;
+                }
+                NitroPort_Log("[helper] jobs %lu, us each start to done %lu; the helper: woke for %lu, us to its first "
+                              "piece %lu, its first piece the %luth; pieces: helper %lu at %lu us each, here %lu at %lu us "
+                              "each",
+                              (unsigned long)hs[7], (unsigned long)(hs[7] ? hs[6] / hs[7] / 268u : 0),
+                              (unsigned long)hs[5], (unsigned long)(hs[5] ? hs[4] / hs[5] / 268u : 0),
+                              (unsigned long)(hs[5] ? hs[8] / hs[5] : 0), (unsigned long)hs[1],
+                              (unsigned long)(hs[1] ? hs[0] / hs[1] / 268u : 0), (unsigned long)hs[3],
+                              (unsigned long)(hs[3] ? hs[2] / hs[3] / 268u : 0));
+            }
             NitroPort_Log("[present] scenes' vertices: pieces of 32 triangles built by core 2's helper %lu, core 1's %lu, here %lu; "
                           "%lu taken back from it; %lu waits for the helper's last, %lu us in all; the build %lu ns a triangle "
                           "(%lu triangles)",
@@ -4795,9 +4816,21 @@ void NitroPort_OnFrame(void)
             NitroPort_Render2DFast = !NitroPort_Render2DFast;
             NitroPort_Log("[probe] ZR+SELECT: the 2D's shortcuts %s", NitroPort_Render2DFast ? "on" : "off");
         }
+        if ((hidKeysHeld() & KEY_ZR) && (down & KEY_Y)) {
+            /* (ZR+Y, an Old 3DS: the 3D's vertex helper on core 1 below the
+             * sound and the geometry's second stage as before, or back above
+             * them: an A/B) */
+            extern int NitroPort_PicaHelpBoost(int on);
+            static int boosted = 1;
+            int prio;
+
+            boosted = !boosted;
+            prio = NitroPort_PicaHelpBoost(boosted);
+            NitroPort_Log("[probe] ZR+Y: the vertex helper %s (priority 0x%x)", boosted ? "raised" : "back", prio);
+        }
         (void)NitroPort_PicaGpuTint;
         if ((held & (KEY_L | KEY_R)) || (hidKeysHeld() & KEY_ZR)) {
-            held &= (u16)~KEY_SELECT;
+            held &= (u16)~(KEY_SELECT | ((hidKeysHeld() & KEY_ZR) ? KEY_Y : 0));
         }
     }
 #endif
