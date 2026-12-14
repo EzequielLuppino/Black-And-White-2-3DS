@@ -8323,10 +8323,15 @@ static u32 MapBytes(int kind, u16 bgcnt)
  * BgDirtyLines) */
 static u32 sMapDirtyA[0x80000 / 32 / 32], sMapDirtyB[0x20000 / 32 / 32];
 
-static void TakeRun(u8 *shadow, const u8 *vram, u32 at, u32 run)
+/* (NitroPort_Render2DFast) Each engine's takes that changed its shadow:
+ * the maps' signature from it, not the bytes hashed again (TakeBytes) */
+static u32 sTakeGen[2];
+
+static int TakeRun(u8 *shadow, const u8 *vram, u32 at, u32 run)
 {
     u32 *dirty = shadow == sMapShadowA ? sMapDirtyA : sMapDirtyB;
     u32 end = at + run, blk;
+    int changed = 0;
 
     for (blk = at & ~31u; blk < end; blk += 32u) {
         u32 lo = blk < at ? at : blk, hi = blk + 32u > end ? end : blk + 32u;
@@ -8336,8 +8341,10 @@ static void TakeRun(u8 *shadow, const u8 *vram, u32 at, u32 run)
 
             memcpy(shadow + lo, vram + lo, hi - lo);
             __atomic_fetch_or(&dirty[b >> 5], 1u << (b & 31u), __ATOMIC_RELAXED);
+            changed = 1;
         }
     }
+    return changed;
 }
 
 static u32 TakeBytes(u8 *shadow, const u8 *vram, u32 mask, u32 base, u32 size, u32 h)
@@ -8350,8 +8357,20 @@ static u32 TakeBytes(u8 *shadow, const u8 *vram, u32 mask, u32 base, u32 size, u
         if (run > size - off) {
             run = size - off;
         }
-        TakeRun(shadow, vram, at, run);
-        h = HashWords(shadow + at, run & ~7u, h);
+        if (NitroPort_Render2DFast) {
+            /* (where and how much, and whether it changed: a count of the
+             * takes that changed the shadow, in TakeMaps. Each taken byte
+             * hashed again after the compare that found it the same was
+             * half of a battle's take, ~1.9 ms on an Old 3DS, 2026-12-14) */
+            if (TakeRun(shadow, vram, at, run)) {
+                sTakeGen[shadow == sMapShadowA ? 0 : 1]++;
+            }
+            h = (h ^ at) * 16777619u;
+            h = (h ^ run) * 16777619u;
+        } else {
+            TakeRun(shadow, vram, at, run);
+            h = HashWords(shadow + at, run & ~7u, h);
+        }
         off += run;
     }
     return h;
@@ -8433,6 +8452,9 @@ static u32 TakeMaps(int engine, const State2D *st)
                 h = TakeBytes(shadow, vram, mask, at, tileBytes, h);
             }
         }
+    }
+    if (NitroPort_Render2DFast) {
+        h = (h ^ sTakeGen[engine ? 1 : 0]) * 16777619u;   /* (the takes that changed something: TakeBytes) */
     }
     return h;
 }
@@ -8893,6 +8915,11 @@ static BOOL ObjOfKey(u32 key, Obj *obj)
  * again and again, as a bar's are), in the log, with where the sprites
  * shown have their tiles (keys, n), the first few times. */
 static u32 sObjShadow[2][0x40000 / 4];
+/* (NitroPort_Render2DFast) The parts found changed in this check (a bit
+ * each: SplitIfChanged clears them as it starts), for the lines of the
+ * sprites that show them: ObjVramChangedLines */
+static u32 sObjChangedBits[2][0x40000 / 32 / 32];
+static int sObjChangedAny[2];
 static u32 sObjShadowGen[2] = {0x2545F491u, 0x6C8E9CF5u};
 static int sObjShadowValid[2], sObjTilesUnseenRun[2];
 static volatile unsigned sObjTilesUnseen[2];
@@ -8933,6 +8960,8 @@ static u32 ObjVramParts(int e, const u8 *objVram, u32 units, u32 objMask, const 
                      (a[5] ^ b[5]) | (a[6] ^ b[6]) | (a[7] ^ b[7])) != 0) {
                     memcpy(b, a, 32);
                     changed = 1;
+                    sObjChangedBits[e][part >> 5] |= 1u << (part & 31u);
+                    sObjChangedAny[e] = 1;
                 }
             }
         }
@@ -9699,6 +9728,61 @@ static void OamChangedLines(const u8 *was, const u8 *now, u8 *lines)
     }
 }
 
+/* (engine A, NitroPort_Render2DFast) The lines of the sprites in oam that
+ * show a part of the OBJ VRAM this check found changed (sObjChangedBits): a
+ * battle's HP and EXP bars, their tiles written as they move, drew all of
+ * the picture again each time, 2026-12-14. 0 with a bitmap OBJ (all of it
+ * then). */
+static int ObjVramChangedLines(u32 dispcnt, const u8 *oam, u8 *lines)
+{
+    const u32 *bits = sObjChangedBits[0];
+    const u32 units = 0x40000u / 32u;
+    int i;
+
+    for (i = 0; i < 128; i++) {
+        u16 a0 = Rd16(oam, (u32)i * 8u);
+        Obj obj;
+        int tx, ty, hit = 0;
+
+        if ((!(a0 & 0x100) && (a0 & 0x200)) || (a0 >> 14) == 3) {
+            continue;   /* (hidden) */
+        }
+        if (((a0 >> 10) & 3) == 3) {
+            return 0;   /* (a bitmap OBJ) */
+        }
+        if (!ObjOfKey(GpuObjKey(oam + (u32)i * 8u), &obj)) {
+            continue;
+        }
+        for (ty = 0; ty < obj.h && !hit; ty += 8) {
+            for (tx = 0; tx < obj.w && !hit; tx += 8) {
+                u32 u = (ObjCharAddr(&obj, dispcnt, tx, ty) & 0x3FFFFu) >> 5;
+
+                hit = ((bits[u >> 5] >> (u & 31u)) & 1u) ||
+                      (obj.bpp8 && u + 1 < units && ((bits[(u + 1) >> 5] >> ((u + 1) & 31u)) & 1u));
+            }
+        }
+        if (hit) {
+            MarkObjLines(oam, i, lines);
+        }
+    }
+    return 1;
+}
+
+/* (the sprites' lines' check) The OBJ VRAM as the picture had it (was), or
+ * changed only in parts whose sprites' lines (now's and the picture's) are
+ * marked: 1, with *now the signature now. */
+static int ObjVramFollowed(u32 dispcnt, const u8 *oamNow, const u8 *oamWas, u32 was, u8 *lines, u32 *now)
+{
+    *now = EngineObjVramSignature(0, 1);
+    if (*now == was) {
+        return 1;
+    }
+    if (!NitroPort_Render2DFast || !sObjChangedAny[0] || (dispcnt & 0x80000000u)) {
+        return 0;   /* (and the OBJs' extended palettes: in the signature, not in the parts) */
+    }
+    return ObjVramChangedLines(dispcnt, oamNow, lines) && ObjVramChangedLines(dispcnt, oamWas, lines);
+}
+
 unsigned NitroPort_Render2DPartial[2];   /* (the [probe] line) pictures drawn in part */
 static int ScrollOnlyLines(int e, const NitroRender2DSplit *split, const u8 *regs, int *lo, int *hi, u8 *mark)
 {
@@ -9928,6 +10012,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     u32 small, noScroll, noScrollOam, vram = 0;
     const u8 *oamNow = (split->snapshot ? sState[e].oam : NitroPort_Oam) + (e ? 0x400 : 0);
     uint64_t checkStart = ClockNow(), partAt = checkStart;
+    u32 objVramNow = 0;   /* (ObjVramFollowed's) */
 
     (void)partAt;
     /* (engine A's BG blocks the takes changed since its last check: the
@@ -9943,6 +10028,10 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     }
     CHECK_PART(0);
     __atomic_store_n(&sLastSpritesOnly[e], 0, __ATOMIC_RELEASE);
+    if (sObjChangedAny[e]) {
+        memset(sObjChangedBits[e], 0, sizeof(sObjChangedBits[e]));
+        sObjChangedAny[e] = 0;
+    }
     if (e == 0 && split->gpuBgs) {
         const State2D *st = &sState[0];
 
@@ -10200,13 +10289,19 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         noScrollOam == last[e].noScrollOam && last[e].vramValid && gpuBg < 0 && !gpuObjs && !gpuCircle && gpuSign < 0 &&
         !split->stretch && !sState[0].lines && (split->height == 0 || split->height == H) && split->top == 0 &&
         memcmp(sState[0].io + 0x10, last[e].regs + 0x10, 0x10) == 0 &&
-        EngineObjVramSignature(e, 1) == last[e].vramObj &&
+        (NitroPort_Render2DFast || EngineObjVramSignature(e, 1) == last[e].vramObj) &&
         BgDirtyLines(0, sState[0].io, last[e].regs, dirtyNow, last[e].pltt, sState[0].pltt, sLineMask[e],
                      split->width > W ? -split->origin : 0, split->width > W ? split->width - split->origin : W) &&
         ObjPaletteLines(Rd32(sState[0].io, 0), oamNow, last[e].pltt, sState[0].pltt, sLineMask[e]) &&
-        ObjPaletteLines(Rd32(sState[0].io, 0), last[e].oam, last[e].pltt, sState[0].pltt, sLineMask[e])) {
+        ObjPaletteLines(Rd32(sState[0].io, 0), last[e].oam, last[e].pltt, sState[0].pltt, sLineMask[e]) &&
+        (!NitroPort_Render2DFast || ObjVramFollowed(Rd32(sState[0].io, 0), oamNow, last[e].oam, last[e].vramObj,
+                                                    sLineMask[e], &objVramNow))) {
         u8 *mark = sLineMask[e];
         int y, lo, hi;
+
+        if (NitroPort_Render2DFast) {
+            last[e].vramObj = objVramNow;   /* (the sprites' changed parts' lines marked above) */
+        }
 
         CHECK_PART(3);
         /* (BgDirtyLines marked the changed maps' and tiles' lines) */
@@ -10234,6 +10329,10 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         sLineMaskOn[e] = 1;
         NitroPort_Render2DPartial[e]++;
         DrawChanged(engine, under, split, gpuBg, gpuObjs, gpuCircle, rowsShown, gpuSign, signMasked);
+        if (NitroPort_Render2DFast) {
+            sEvaOk = 0;   /* (as below: the marks of the lines not drawn) */
+            sEvyOk = 0;
+        }
         {
             /* (PORT_OBJLINES_CHECK=1, a diagnosis: drawn whole as well, and
              * the two compared: the [objcheck] lines) */
@@ -10575,10 +10674,53 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
     if (last[e].vramValid && vram == last[e].vram) {
         return 0;
     }
+    if (NitroPort_Render2DFast && e == 0 && ObjLinesOn() && split->snapshot && last[e].valid && last[e].vramValid &&
+        gpuBg < 0 && !gpuObjs && !gpuCircle && gpuSign < 0 && !split->stretch && !sState[0].lines &&
+        (split->height == 0 || split->height == H) && split->top == 0 &&
+        BgDirtyLines(0, sState[0].io, last[e].regs, dirtyNow, last[e].pltt, sState[0].pltt, sLineMask[e],
+                     split->width > W ? -split->origin : 0, split->width > W ? split->width - split->origin : W) &&
+        ObjVramFollowed(Rd32(sState[0].io, 0), oamNow, last[e].oam, last[e].vramObj, sLineMask[e], &objVramNow)) {
+        /* (the VRAM alone changed: the lines of the BGs' changed maps and
+         * tiles and of the sprites showing changed parts drawn again, as
+         * above; a battle's HP bar, its tiles rewritten as it moves, drew
+         * all of the picture each time, 2026-12-14) */
+        u8 *mark = sLineMask[e];
+        int y, lo, hi;
+
+        for (y = 0; y < H && !mark[y]; y++) {
+        }
+        lo = y;
+        for (y = H - 1; y >= 0 && !mark[y]; y--) {
+        }
+        hi = y + 1;
+        last[e].vram = vram;
+        last[e].vramValid = 1;
+        last[e].vramObj = objVramNow;
+        last[e].noScrollOam = noScrollOam;
+        if (lo >= hi) {
+            return 0;
+        }
+        __atomic_fetch_add(&sChangedVram[e], 1u, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&sObjLinesA, 1u, __ATOMIC_RELAXED);
+        sLineLo[e] = lo;
+        sLineHi[e] = hi;
+        sLineMaskOn[e] = 1;
+        NitroPort_Render2DPartial[e]++;
+        DrawChanged(engine, under, split, gpuBg, gpuObjs, gpuCircle, rowsShown, gpuSign, signMasked);
+        /* (the alphas' and BLDY's marks of the lines not drawn may not be
+         * the picture's: the next change of those alone drawn whole; a
+         * battle's start, 2026-12-14) */
+        sEvaOk = 0;
+        sEvyOk = 0;
+        return 1;
+    }
     __atomic_fetch_add(last[e].vramValid ? &sChangedVram[e] : &sChangedSmall[e], 1u, __ATOMIC_RELAXED);
     last[e].vram = vram;
     last[e].vramValid = 1;
     last[e].noScrollOam = noScrollOam;
+    if (NitroPort_Render2DFast && e == 0 && ObjLinesOn() && split->snapshot) {
+        last[e].vramObj = EngineObjVramSignature(0, 1);   /* (the picture's: else stale) */
+    }
     DrawChanged(engine, under, split, gpuBg, gpuObjs, gpuCircle, rowsShown, gpuSign, signMasked);
     return 1;
 }

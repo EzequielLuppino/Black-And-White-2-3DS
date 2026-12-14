@@ -223,6 +223,31 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
                 uint32_t hu = RecHash(under, (size_t)w * h * 2u), ho = RecHash(sRecSplit.over, (size_t)w * h * 2u),
                          ha = RecAlphaHash(sRecSplit.over, sRecSplit.overAlpha, (size_t)w * h);
 
+                if (getenv("AB_FRAME") != NULL && (unsigned)atoi(getenv("AB_FRAME")) == st->frames + 1) {
+                    static uint16_t refU[NITRO_RENDER2D_MAX_H * 512], refO[NITRO_RENDER2D_MAX_H * 512];
+                    static uint8_t refA[NITRO_RENDER2D_MAX_H * 512];
+                    size_t q, nq = (size_t)w * h;
+
+                    if (sAbPass == 1) {
+                        memcpy(refU, under, nq * 2);
+                        memcpy(refO, sRecSplit.over, nq * 2);
+                        memcpy(refA, sRecSplit.overAlpha, nq);
+                    } else {
+                        int shown = 0;
+
+                        for (q = 0; q < nq; q++) {
+                            if (refU[q] != under[q] || refO[q] != sRecSplit.over[q] ||
+                                ((refO[q] & 0x8000) && refA[q] != sRecSplit.overAlpha[q])) {
+                                if (shown++ < 12) {
+                                    printf("  x %d y %d: under %04x/%04x over %04x/%04x alpha %u/%u (old/new)\n",
+                                           (int)(q % w), (int)(q / w), refU[q], under[q], refO[q], sRecSplit.over[q],
+                                           refA[q], sRecSplit.overAlpha[q]);
+                                }
+                            }
+                        }
+                        printf("  %d pixels differ\n", shown);
+                    }
+                }
                 if (sAbPass == 1) {
                     sAbHash[st->frames][0] = hu;
                     sAbHash[st->frames][1] = ho;
