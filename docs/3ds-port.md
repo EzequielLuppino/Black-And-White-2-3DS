@@ -2695,3 +2695,23 @@ freeze; d2: the freeze in a normal launch; d3: the old mixer on the title). Next
   - So the cache model's 141K write misses a battle scene are 28.6K lines (`arm_profile.py --cache` now
     counts them), about 0.3-1.4 M cycles. The 18K read misses (~3.4 ms a scene) are spread thinly. Little
     to gain from rearranging the geometry's buffers.
+
+**Kept, the same day: the geometry thread on core 1 as an Old 3DS** (`StartGeometryThread`;
+`PORT_GX3D_CORE=0`, debug builds: core 0 as before). This is what the DSP voices freed core 1 for. On
+2026-12-10 the geometry on core 1 dropped scenes and the walk ran at 16 fps, because the sound's 8 ms a
+frame was still there. Now, on the console with the same build and DSP voices:
+- The field went from 37.6 to 52-54 fps (frames over 33 ms: 45% -> 15-17%; windows under 40 fps: 46 of 81
+  -> 7-16 of 83-107).
+- Battles went from 27.4 to 31 fps.
+- In Azahar the Aspertia replay holds a steady 60, where the old layout dropped to 45-49 while walking.
+
+Stage B stays on core 1 with it (stage B on core 0 measured the same in Azahar). Still open: small frame
+pacing hitches while walking (the remaining ~15% of long frames; the user thinks they were always there).
+
+Testing notes:
+- Rosalina's menu stalls the game in this mode (`the watch woke ... late (core 0 held above priority
+  0x18)` in the log, in older logs too), and restarting from it crashed the console once. Close the game
+  from the HOME menu instead.
+- The towns' snow comes with winter (December, and every month with `(month - 1) % 4 == 3`). The
+  `cheat_invert_seasons` option turns winter into summer, and the game changes season only on some map
+  changes, so the saved season holds until then.

@@ -6811,6 +6811,19 @@ static void StartGeometryThread(s32 priority)
             return;
         }
     }
+    /* An Old 3DS: core 1, beside the game's core 0, now that the sound
+     * there is the DSP's (port_sound_dsp.c: its mix was 8 ms a frame of
+     * core 1, and with it the geometry on core 1 dropped scenes,
+     * 2026-12-10). On the console: the field 37.6 -> 52-54 frames a
+     * second (frames over 33 ms 45% -> 15-17%), battles 27.4 -> 31
+     * (2026-12-16). PORT_GX3D_CORE=0 (debug builds): core 0, as before. */
+    if (O3dsMode() && Core1Allowed()) {
+        sGxThread = threadCreate(GxThreadMain, NULL, 64 * 1024, priority - 1, 1, false);
+        if (sGxThread != NULL) {
+            NitroPort_Log("[gx3d] the geometry thread is on core 1");
+            return;
+        }
+    }
     /* (core 3 first, which the display thread leaves for core 2: the
      * geometry waits out the system's holds of core 3 with scenes to
      * spare; the swap halved the missed frames, 2026-12-03) */
