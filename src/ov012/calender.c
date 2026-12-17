@@ -57,6 +57,25 @@ static u16 Calendar_GetWeatherCore(Calendar *calendar, u16 zoneId) {
     u32 month = GameData_GetMonth(calendar->gameData);
     u32 day = GameData_GetDay(calendar->gameData);
 
+#ifdef SDK_PORT_3DS
+    {
+        /* (debug builds' env.txt: PORT_CALENDAR_DATE=MMDD, the weather of
+         * that date instead of today's: Floccesy Town snows on 1214, for
+         * the snowy town's speed tests, 2026-12-16) */
+        extern char *getenv(const char *name);
+        const char *v = getenv("PORT_CALENDAR_DATE");
+
+        if (v != NULL && v[0] >= '0' && v[0] <= '9' && v[1] >= '0' && v[1] <= '9' && v[2] >= '0' &&
+            v[2] <= '9' && v[3] >= '0' && v[3] <= '9') {
+            u32 m = (u32)(v[0] - '0') * 10 + (u32)(v[1] - '0'), d = (u32)(v[2] - '0') * 10 + (u32)(v[3] - '0');
+
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                month = m;
+                day = d;
+            }
+        }
+    }
+#endif
     return Calendar_ReadWeatherValue(calendar, zoneId, month, day);
 }
 

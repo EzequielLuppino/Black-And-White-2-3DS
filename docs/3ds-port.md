@@ -2715,3 +2715,26 @@ Testing notes:
 - The towns' snow comes with winter (December, and every month with `(month - 1) % 4 == 3`). The
   `cheat_invert_seasons` option turns winter into summer, and the game changes season only on some map
   changes, so the saved season holds until then.
+
+**Testing the snowy town (2026-12-16).** Falling snow is weather, not the season: each snowy zone's weather
+comes from a per-zone, per-day calendar in the ROM (archive 96, `src/ov012/calender.c`). Read from the US
+Black 2 ROM:
+- December 16 has no snow anywhere. December 10-14 snow everywhere snowy (the earlier "snowy town" runs
+  were on Dec 11 and 14).
+- Floccesy Town, Virbank City, Route 20 and Pledge Grove snow in December on the 3rd, 5th, 9th, 11th,
+  14th, 18th, 21st, 25th, 28th, 30th and 31st.
+- Icirrus City, Dragonspiral Tower and Route 8 snow on most December days. Driftveil, Mistralton, Routes 6
+  and 7, Twist Mountain and Chargestone Cave snow on the 4th, the 10th-14th and from the 19th.
+
+Two debug options (env.txt):
+- `PORT_SEASON=0-3` (spring, summer, autumn, winter) holds that season from the moment the game loads.
+- `PORT_CALENDAR_DATE=MMDD` gives the weather of that date.
+
+`PORT_SEASON=3` with `PORT_CALENDAR_DATE=1214` gives a snowing Floccesy Town. Don't save with
+`PORT_SEASON` set: the save keeps its own season.
+
+Measured there on the console (DSP voices, geometry on core 1): ~34 fps in the town (23-50), ~41 on the
+route next to it. In its slow windows, engine A's 2D drawing takes 7-13 ms a frame of core 0: the
+drifting snowflakes are sprites, and their movement forces big redraws. Core 1 fills up too (the geometry
+11-21 ms, engine B 5-19 ms in a window). Next for the town: engine A's 2D with many moving sprites (the
+user: later).

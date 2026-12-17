@@ -410,7 +410,29 @@ Calendar *GetCalendar(GameData *gameData) {
     return gameData->calendar;
 }
 
+#ifdef SDK_PORT_3DS
+/* (debug builds' env.txt: PORT_SEASON=0-3, spring, summer, autumn, winter:
+ * that season from the moment the game loads, whatever the date and the
+ * save say; season.c's Season_GetRealTime too, so no map change undoes it) */
+int Season_PortForced(void) {
+    extern char *getenv(const char *name);
+    static int sForced = -2;
+
+    if (sForced == -2) {
+        const char *v = getenv("PORT_SEASON");
+
+        sForced = (v != NULL && v[0] >= '0' && v[0] <= '3') ? v[0] - '0' : -1;
+    }
+    return sForced;
+}
+#endif
+
 u8 GameData_GetSeason(GameData *gameData) {
+#ifdef SDK_PORT_3DS
+    if (Season_PortForced() >= 0) {
+        return (u8)Season_PortForced();
+    }
+#endif
     return gameData->season;
 }
 

@@ -41,6 +41,13 @@ u8 Season_GetRealTime(void) {
     if (NitroPort_Option(NITRO_OPT_CHEAT_INVERT_SEASONS)) {
         season = (season + SEASON_COUNT / 2) % SEASON_COUNT;
     }
+    {
+        extern int Season_PortForced(void);
+
+        if (Season_PortForced() >= 0) {
+            season = (u8)Season_PortForced();
+        }
+    }
 #endif
     return season;
 }
