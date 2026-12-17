@@ -111,6 +111,8 @@ def main():
     rmiss = Counter()
     wmiss = Counter()
     nacc = [0]
+    wlines = Counter()   # write misses that start another line (the write buffer merges a line's stores)
+    lastw = [-1]
     if a.cache:
         SETS = 128
         tags = [[] for _ in range(SETS)]   # (most recent last)
@@ -135,6 +137,9 @@ def main():
                     del st[0]
             else:
                 wmiss[cur[0]] += 1
+                if line != lastw[0]:
+                    wlines[cur[0]] += 1
+                    lastw[0] = line
         uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, on_mem, begin=0x100000, end=0x1FFFFFFF)
     uc.hook_add(UC_HOOK_BLOCK, on_block)
     uc.reg_write(UC_ARM_REG_R0, REC_BASE)
@@ -171,9 +176,13 @@ def main():
         for addr, n in wmiss.items():
             wf[fname(addr)] += n
         tr, tw = sum(rf.values()), sum(wf.values())
-        print("L1D: %.0f accesses, %.0f read misses, %.0f write misses a scene" % (nacc[0] / per, tr / per, tw / per))
+        print("L1D: %.0f accesses, %.0f read misses, %.0f write misses a scene (%.0f of them starting another line)"
+              % (nacc[0] / per, tr / per, tw / per, sum(wlines.values()) / per))
         for name, n in rf.most_common(a.top):
             print("  read misses %8.0f/scene  write misses %8.0f/scene  %s" % (n / per, wf[name] / per, name))
+        print("by write misses:")
+        for name, n in wf.most_common(a.top):
+            print("  write misses %8.0f/scene  read misses %8.0f/scene  %s" % (n / per, rf[name] / per, name))
     if a.blocks:
         import subprocess
         hot = sorted(((n * (sz // 4), ad, sz) for (ad, sz), n in blocks.items()), reverse=True)[:a.blocks]

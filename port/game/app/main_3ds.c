@@ -4522,6 +4522,163 @@ void NitroPort_GameFrameInput(void)
 }
 
 #if PORT_DEBUG
+/* PORT_MEM_BENCH=1 (debug builds): what the data cache's misses cost, at
+ * start, before the game, above every thread: cycles a 32-byte line for
+ * reads and writes, hot (in the 16 KB L1) and cold (a 2 MB buffer), whole
+ * lines and one word a line, and whether a write that misses brings its
+ * line in (write-allocate). [membench] lines, tenths of a cycle. The
+ * geometry engine's cache model (arm_profile.py --cache) counts ~141K
+ * write misses a battle scene against 18K read misses, assuming writes
+ * don't allocate: this says what those cost on the console (2026-12-16). */
+#define MEMB_BIG (2u << 20)
+#define MEMB_SMALL (8u << 10)
+#define MEMB_EVICT (64u << 10)
+static void __attribute__((noinline)) MembWrite8(u32 *p, u32 bytes, u32 v)
+{
+    u32 *end = p + bytes / 4;
+
+    for (; p < end; p += 8) {
+        p[0] = v; p[1] = v; p[2] = v; p[3] = v; p[4] = v; p[5] = v; p[6] = v; p[7] = v;
+    }
+    __asm__ volatile("" ::: "memory");
+}
+static void __attribute__((noinline)) MembWrite1(u32 *p, u32 bytes, u32 v)
+{
+    u32 *end = p + bytes / 4;
+
+    for (; p < end; p += 8) {
+        p[0] = v;
+    }
+    __asm__ volatile("" ::: "memory");
+}
+static u32 __attribute__((noinline)) MembRead1(const u32 *p, u32 bytes)
+{
+    const u32 *end = p + bytes / 4;
+    u32 s = 0;
+
+    for (; p < end; p += 8) {
+        s += p[0];
+    }
+    return s;
+}
+static u32 __attribute__((noinline)) MembRead8(const u32 *p, u32 bytes)
+{
+    const u32 *end = p + bytes / 4;
+    u32 s = 0;
+
+    for (; p < end; p += 8) {
+        s += p[0] + p[1] + p[2] + p[3] + p[4] + p[5] + p[6] + p[7];
+    }
+    return s;
+}
+/* (read a word of the line, then write another: a struct's fields updated) */
+static void __attribute__((noinline)) MembUpdate(u32 *p, u32 bytes)
+{
+    u32 *end = p + bytes / 4;
+
+    for (; p < end; p += 8) {
+        p[1] = p[0] + 1u;
+    }
+    __asm__ volatile("" ::: "memory");
+}
+static void MemBench(void)
+{
+    u32 *big, *small, *evict;
+    volatile u32 sink = 0;
+    s32 was = 0;
+    int round;
+    /* (the fewest ticks of 3 rounds each) */
+    u64 best[11];
+    static const char *const kNames[11] = {
+        "hot write 8w", "cold write 8w", "cold write 1w", "hot read 1w", "cold read 1w", "cold read 8w",
+        "after write-miss read 1w", "after evict read 1w", "cold update", "hot update", "cold write 8w 32K",
+    };
+    u32 lines[11];
+    int i;
+
+    if (getenv("PORT_MEM_BENCH") == NULL || atoi(getenv("PORT_MEM_BENCH")) == 0) {
+        return;
+    }
+    big = memalign(32, MEMB_BIG);
+    small = memalign(32, MEMB_SMALL);
+    evict = memalign(32, MEMB_EVICT);
+    if (big == NULL || small == NULL || evict == NULL) {
+        NitroPort_Log("[membench] no memory");
+        free(big);
+        free(small);
+        free(evict);
+        return;
+    }
+    svcGetThreadPriority(&was, CUR_THREAD_HANDLE);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x18);
+    memset(big, 1, MEMB_BIG);
+    memset(small, 1, MEMB_SMALL);
+    memset(evict, 1, MEMB_EVICT);
+    for (i = 0; i < 11; i++) {
+        best[i] = ~0ull;
+    }
+#define MEMB_TIME(k, expr)                                                     \
+    do {                                                                       \
+        u64 t0_ = svcGetSystemTick();                                          \
+        expr;                                                                  \
+        u64 d_ = svcGetSystemTick() - t0_;                                     \
+        if (d_ < best[k]) best[k] = d_;                                        \
+    } while (0)
+    for (round = 0; round < 3; round++) {
+        int r;
+
+        /* 0: hot whole-line writes (the small buffer read in first) */
+        sink += MembRead8(small, MEMB_SMALL);
+        MEMB_TIME(0, for (r = 0; r < 16; r++) MembWrite8(small, MEMB_SMALL, (u32)r));
+        /* 1, 2: cold writes, whole lines and one word a line */
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(1, MembWrite8(big, MEMB_BIG, (u32)round));
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(2, MembWrite1(big, MEMB_BIG, (u32)round));
+        /* 3: hot reads */
+        sink += MembRead1(small, MEMB_SMALL);
+        MEMB_TIME(3, for (r = 0; r < 16; r++) sink += MembRead1(small, MEMB_SMALL));
+        /* 4, 5: cold reads */
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(4, sink += MembRead1(big, MEMB_BIG));
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(5, sink += MembRead8(big, MEMB_BIG));
+        /* 6: write-allocate? The small buffer evicted, written (one word a
+         * line), then read: hot-read times if the writes brought it in,
+         * cold-read times if not. 7: the same without the writes. */
+        sink += MembRead1(evict, MEMB_EVICT);
+        MembWrite1(small, MEMB_SMALL, (u32)round);
+        MEMB_TIME(6, sink += MembRead1(small, MEMB_SMALL));
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(7, sink += MembRead1(small, MEMB_SMALL));
+        /* 8, 9: a field read and another written, cold and hot */
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(8, MembUpdate(big, MEMB_BIG));
+        sink += MembRead8(small, MEMB_SMALL);
+        MEMB_TIME(9, for (r = 0; r < 16; r++) MembUpdate(small, MEMB_SMALL));
+        /* 10: cold whole-line writes of 32 KB (a short burst: the write
+         * buffer's share) */
+        sink += MembRead1(evict, MEMB_EVICT);
+        MEMB_TIME(10, MembWrite8(big, 32u << 10, (u32)round));
+    }
+#undef MEMB_TIME
+    svcSetThreadPriority(CUR_THREAD_HANDLE, was);
+    lines[0] = lines[3] = lines[9] = 16u * MEMB_SMALL / 32u;
+    lines[1] = lines[2] = lines[4] = lines[5] = lines[8] = MEMB_BIG / 32u;
+    lines[6] = lines[7] = MEMB_SMALL / 32u;
+    lines[10] = (32u << 10) / 32u;
+    for (i = 0; i < 11; i++) {
+        /* (svcGetSystemTick counts at 268 MHz, the Old 3DS's CPU clock: a
+         * tick a cycle) */
+        NitroPort_Log("[membench] %s: %lu tenths of a cycle a line (%lu lines, %lu ticks)", kNames[i],
+                      (unsigned long)(best[i] * 10u / lines[i]), (unsigned long)lines[i], (unsigned long)best[i]);
+    }
+    NitroPort_Log("[membench] done (%lu)", (unsigned long)sink);
+    free(big);
+    free(small);
+    free(evict);
+}
+
 /* PORT_2D_BENCH=<file>[,<file>...] (debug builds): engine A's 2D recordings
  * (PORT_2D_RECORD's 2drec-<frame>.bin, in the data folder) played through
  * the renderer at start, before the game, each PORT_2D_BENCH_LOOPS times
@@ -7315,6 +7472,7 @@ int main(int argc, char **argv)
                                                   : ": a New 3DS, 804 MHz");
 #if PORT_DEBUG
     Bench2D();
+    MemBench();
     if (getenv("PORT_SND_BENCH") != NULL) {
         /* (PORT_SND_BENCH=1: the mixer alone, NitroSound_Bench's made-up
          * load, 2 s of 16 channels at 16384 frames a second, here above
