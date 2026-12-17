@@ -121,6 +121,12 @@ void NitroPort_SoundRender(int16_t *stereo, size_t frames);
 /* The output's samples a second (before the sound starts; 0: 32768) */
 void NitroPort_SetSoundRate(uint32_t rate);
 void NitroPort_SoundPumpReplies(void);
+/* (an Old 3DS, the DSP's voices) The driver a tick at a time, and the
+ * channels the game's side drives itself: port_snd.c */
+struct NitroSoundChip;
+size_t NitroPort_SoundStep(int16_t *stereo, size_t capacity, int *ticked,
+                           void (*sync)(struct NitroSoundChip *, void *), void *arg);
+uint32_t NitroPort_SoundLockedChannels(void);
 
 /* The sound driver's last commands (port_snd.c): the stall detector dumps
  * them when the game stops making frames, to say what it last asked the

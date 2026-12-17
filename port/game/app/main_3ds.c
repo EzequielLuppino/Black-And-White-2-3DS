@@ -37,6 +37,7 @@
 #include "nitro_port_wide.h"
 #include <nitro_port_sound_chip.h>
 #include "port_compose.h"
+#include "port_sound_dsp.h"
 #include "port_pica.h"
 #include "port_osd.h"
 #include "port_lowermenu.h"
@@ -1823,6 +1824,9 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                           (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[7], 0u, __ATOMIC_ACQ_REL),
                           (unsigned long)__atomic_exchange_n(&NitroSound_CacheStats[8], 0u, __ATOMIC_ACQ_REL),
                           (unsigned long)(NitroSound_CacheBytes() / 1024u));
+            if (NitroPortDsp_On()) {
+                NitroPortDsp_LogStats();
+            }
         }
         sPerf2dDrawSum = sPerf2dDrawMax = 0;
         sPerf2dObjSum = sPerf2dObjMax = 0;
@@ -6016,6 +6020,12 @@ static void SoundMain(void *arg)
 
     (void)arg;
     NitroPort_CrashHandlerHere();
+    if (sNdspAvailable && NitroPortDsp_On()) {
+        /* (an Old 3DS: the DS's channels on the DSP's voices, the driver
+         * on its clock: port_sound_dsp.c) */
+        NitroPortDsp_Run(&sSoundThreadRunning, sSoundBuf, AUDIO_BUFFERS, AUDIO_FRAMES);
+        threadExit(0);
+    }
     while (__atomic_load_n(&sSoundThreadRunning, __ATOMIC_ACQUIRE)) {
         if (sNdspAvailable) {
             int i, done = 0;
@@ -6088,6 +6098,18 @@ static void StartSound(s32 priority)
                 sSoundBuf[i].nsamples = AUDIO_FRAMES;
             }
             NitroPort_Log("[audio] NDSP stereo at %d Hz", sSoundRateHz);
+            {
+                /* The DS's channels on the DSP's voices as an Old 3DS,
+                 * where the CPU's mixing was 6.5-12 ms a frame of core 1
+                 * (2026-12-14). PORT_SND_DSP=0/1 (debug builds): off, or
+                 * on as a New 3DS too. */
+                const char *v = getenv("PORT_SND_DSP");
+                int want = v != NULL ? atoi(v) != 0 : O3dsMode();
+
+                if (want && !NitroPortDsp_Init()) {
+                    NitroPort_Log("[snddsp] not enough linear memory: the CPU mixes the sound");
+                }
+            }
         }
     } else {
         NitroPort_Log("[audio] the DSP firmware is missing (sdmc:/3ds/dspfirm.cdc): the sequencer runs "

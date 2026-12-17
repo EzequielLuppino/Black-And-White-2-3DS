@@ -58,6 +58,12 @@ typedef struct NitroSoundChip {
      * (the DS's own way, NitroSound_Reset's default): no harsh images of
      * the sound above it, as on the DS's own output and in emulators. */
     uint8_t interpolate;
+    /* (an Old 3DS: the 3DS's DSP plays most channels, port_sound_dsp.c)
+     * The channels the DSP plays, left out of NitroSound_Mix; and the
+     * channels keyed on since the DSP's side last looked (NitroSound_KeyOn,
+     * a bit each), for it to start their sounds over. */
+    uint32_t dspMask;
+    uint32_t keyOns;
 } NitroSoundChip;
 
 void NitroSound_Reset(NitroSoundChip *chip, uint32_t outputRate);

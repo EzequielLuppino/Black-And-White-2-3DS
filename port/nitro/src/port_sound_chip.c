@@ -947,6 +947,7 @@ void NitroSound_KeyOn(NitroSoundChip *chip, unsigned channel)
     if (!(reg8(CHANNEL_BASE(channel) + 3u) & 0x80u)) {
         /* The next mix starts it again (start_channel). */
         chip->voice[channel].running = 0;
+        chip->keyOns |= 1u << channel;
     }
 }
 
@@ -962,6 +963,8 @@ void NitroSound_Mix(NitroSoundChip *chip, int16_t *stereo, size_t frames)
 
     if (!chip || !stereo || !chip->outputRate || frames == 0) return;
     for (channel = 0; channel < NITRO_SOUND_CHANNEL_COUNT; ++channel) {
+        /* (the DSP's channels: not here, their registers left alone) */
+        if (chip->dspMask & (1u << channel)) continue;
         if (start_channel(chip, channel, &channels[count])) ++count;
     }
     /* SOUNDCNT (0x500): bits 0-6 master volume, 8-9 / 10-11 what the left /

@@ -20,6 +20,7 @@ void N7_SND_SeqMain(BOOL periodic);
 void N7_SND_ExChannelMain(BOOL periodic);
 void N7_SND_UpdateSharedWork(void);
 u16 N7_SND_CalcRandom(void);
+u32 N7_SND_GetLockedChannel(u32 flags);
 
 #ifdef __cplusplus
 }

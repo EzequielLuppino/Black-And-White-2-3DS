@@ -87,7 +87,8 @@ LIBRARIES := $(LIBNITRO) $(LIBNNS) $(LIBTWL) $(LIBLIBS)
 
 APP_OBJS := $(OUT)/app/main_3ds.o $(OUT)/app/start.o $(OUT)/app/port_compose.o \
             $(OUT)/app/port_gx3d_pica.o $(OUT)/app/port_pica_abi.o $(OUT)/app/gx3d_passthrough_shbin.o \
-            $(OUT)/app/port_osd.o $(OUT)/app/port_lowermenu.o $(OUT)/app/port_rompick.o
+            $(OUT)/app/port_osd.o $(OUT)/app/port_lowermenu.o $(OUT)/app/port_rompick.o \
+            $(OUT)/app/port_sound_dsp.o
 PROGRAM_ELF := $(OUT)/Black-And-White-2-3DS.elf
 PROGRAM_3DSX := $(OUT)/Black-And-White-2-3DS.3dsx
 # The Homebrew Launcher's entry: the title, a line about it and the icon
@@ -164,6 +165,12 @@ $(OUT)/app/port_compose.o: $(PORT)/game/app/port_compose.c $(PORT)/game/app/port
 	@mkdir -p $(dir $@)
 	@echo "  CC  port_compose.c"
 	@$(CC) $(PORT_CFLAGS) $(PORT_OWN_CFLAGS) -I$(PORT)/nitro/include -I$(PORT)/game/app -MMD -MP -c $< -o $@
+
+# The DS's sound channels on the DSP's voices (an Old 3DS): libctru's ndsp.
+$(OUT)/app/port_sound_dsp.o: $(PORT)/game/app/port_sound_dsp.c $(PORT)/game/app/port_sound_dsp.h
+	@mkdir -p $(dir $@)
+	@echo "  CC  port_sound_dsp.c"
+	@$(CC) $(PORT_CFLAGS) $(PORT_OWN_CFLAGS) -I$(PORT)/nitro/include -I$(DEVKITPRO)/libctru/include -I$(PORT)/game/app -MMD -MP -c $< -o $@
 
 # The port's own pictures over the screens (the FPS counter): plain C.
 $(OUT)/app/port_osd.o: $(PORT)/game/app/port_osd.c $(PORT)/game/app/port_osd.h

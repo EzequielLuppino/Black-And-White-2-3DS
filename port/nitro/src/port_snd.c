@@ -326,6 +326,79 @@ void NitroPort_SoundRender(int16_t *stereo, size_t frames)
     }
 }
 
+/* (an Old 3DS, the DSP's voices: port_sound_dsp.c, main_3ds.c's sound
+ * thread) The sound driver a tick at a time, on the DSP's clock instead of
+ * the mixed samples': the driver's commands, the CPU's channels (those not
+ * in sChip.dspMask, the streams) mixed up to the next tick into stereo
+ * (room for capacity frames), the tick, then sync (under the lock, the
+ * registers as the tick left them: the DSP's voices made to follow them).
+ * Returns the frames mixed; *ticked, whether the tick came (capacity can
+ * stop short of it). */
+size_t NitroPort_SoundStep(int16_t *stereo, size_t capacity, int *ticked, void (*sync)(NitroSoundChip *, void *),
+                           void *arg)
+{
+    uint64_t toTick, h0;
+    size_t n;
+
+    *ticked = 0;
+    if (!__atomic_load_n(&sReady, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    {
+        uint64_t w0 = NitroPortPlatform_Ticks();
+        sound_lock();
+        h0 = NitroPortPlatform_Ticks();
+        NitroPort_SoundParts[0] += h0 - w0;
+    }
+    if (sCount) {
+        N7_SND_CommandProc();
+        N7_SND_UpdateSharedWork();
+    }
+    {
+        uint64_t t1 = NitroPortPlatform_Ticks();
+        NitroPort_SoundParts[1] += t1 - h0;
+        h0 = t1;
+    }
+    toTick = (SOUND_TICK_SAMPLES - sTickPhase + SOUND_BUS_CLOCK - 1u) / SOUND_BUS_CLOCK;
+    n = toTick < capacity ? (size_t)toTick : capacity;
+    if (n) {
+        NitroSound_Mix(&sChip, stereo, n);
+    }
+    {
+        uint64_t t2 = NitroPortPlatform_Ticks();
+        NitroPort_SoundParts[2] += t2 - h0;
+        NitroPort_SoundParts[4] += n;
+        h0 = t2;
+    }
+    sTickPhase += SOUND_BUS_CLOCK * (uint64_t)n;
+    if (sTickPhase >= SOUND_TICK_SAMPLES) {
+        sTickPhase -= SOUND_TICK_SAMPLES;
+        sound_tick();
+        NitroPort_SoundParts[3] += NitroPortPlatform_Ticks() - h0;
+        NitroPort_SoundParts[5]++;
+        *ticked = 1;
+        if (sync) {
+            sync(&sChip, arg);
+        }
+    }
+    {
+        uint64_t h = NitroPortPlatform_Ticks() - h0;
+        if (h > NitroPort_SoundHoldMax) {
+            NitroPort_SoundHoldMax = h;
+        }
+    }
+    sound_unlock();
+    if (NitroPort_FrameStalled()) {
+        NitroPort_StallPump();
+    }
+    return n;
+}
+/* (under the lock: the sync's) The channels the game's side drives itself
+ * (streams, cries: NNS_SndStrm, NNS_SndWaveOut), not the sequencer's. */
+uint32_t NitroPort_SoundLockedChannels(void)
+{
+    return N7_SND_GetLockedChannel(0) | N7_SND_GetLockedChannel(1u /* SND_LOCK_IMPLIED_ALLOC_CHANNEL */);
+}
 /* Called by the game thread (the frame hook), NOT the audio thread: the
  * alarms' replies go back through the virtual ARM9 FIFO. */
 

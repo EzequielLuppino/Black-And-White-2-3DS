@@ -2622,3 +2622,76 @@ check it if it comes back. Builds `port/saved-builds/2026-11-29-wide4` to `wide1
 - **Tools used:** the `[black]` detector in `main_3ds.c` (debug builds: the 2D behind turning dark, with its
   registers); `gpushot.py` captures only the left eye, about one every 4 seconds; live A/B with the
   `wide 0`, `widecanvas 0`, `widehold 0` and `interp 0` commands while the user watches.
+
+### Old 3DS: the sound on the DSP, and what else was measured (2026-12-16)
+
+**Kept: the DS's channels on the DSP's voices** (`port/game/app/port_sound_dsp.c`; on as an Old 3DS,
+`PORT_SND_DSP=0/1` in debug builds turns it off, or on as a New 3DS). Each DS channel is its own ndsp voice
+(ndsp channels 1-16):
+- Rate from the timer (16756991 / (0x10000 - timer)), left/right mix from volume, shift, pan and the
+  master volume, as `port_sound_chip.c` works them out.
+- Samples come from a cache in linear memory (the DSP reads only that). PCM8 and PCM16 are copied, and
+  ADPCM is decoded once as the DS decodes it. Each entry is checked against the game's bytes at every
+  key-on (a cry's buffer is reused for the next cry).
+- A looping sound is queued as two buffers, the part before the loop and the looping part. The PSG's
+  squares and noise play from tables.
+- At a one-shot sound's end the channel's bit 31 is cleared, as on the DS.
+- Streams stay on the CPU mixer and go to ndsp channel 0 as before. A stream here is a looping channel in
+  the driver's locked mask (`NitroPort_SoundLockedChannels`: `NNS_SndStrm`, the title's music). So does
+  anything the DSP can't take: no linear memory, a sample too long.
+- The driver's clock is the DSP's frames (`ndspSetCallback`). A DS sound tick (2728 x 64 bus cycles) is
+  exactly 170.5 DSP samples (16756991 / 512 a second), so `NitroPort_SoundStep` runs one tick per 341
+  half-samples, with no drift. The CPU's channels are mixed tick by tick into a ring, and channel 0 is fed
+  from it three buffers behind.
+- The cache keeps 2 MB of linear memory free for the 3D (`LINEAR_RESERVE`). Without that, a low-memory
+  launch had 12 KB left and the 3D's thread ran twice as slow.
+- Log: `[snddsp]` beside `[sndparts]` (voices, cache hits/fills/refills, KB checked, sync us a tick,
+  `linear memory low`).
+
+Measured on the console (New 3DS XL as an Old 3DS):
+- The sound's CPU time on core 1 went from 7.6-8.6 ms a frame (the mix) to ~0.5 ms: the sync is ~50-250 us
+  a tick, plus the empty channel 0.
+- The user heard no difference in the field or in battles.
+- Frame rates didn't move: battles 27.3 fps before (56 windows) and 27.6 after (94). Core 1's vertex helper
+  still takes ~36% of the pieces at ~300 us each. Nothing uses the freed core-1 time yet, so it only pays
+  off once more work moves there.
+
+**Open: a freeze on the title screen with the DSP voices on.** Seen twice, each after about a minute on
+the title. Each time:
+- The game was frozen 3 s and the stream's thread (game priority 15) was in a file read
+  (`FSi_*` -> `read_cached` -> `archive_read`).
+- The game had stopped taking the driver's replies: `[nitro] PXI: receive FIFO full, answer on tag 7
+  dropped`, hundreds of times.
+- The stall watch logged `the watch woke 2 s late (core 0 held above priority 0x18)`.
+
+Not seen with `PORT_SND_DSP=0`, but that run had only ~15 s on the title, so the old mixer isn't cleared.
+Logs: `~/pokebw2-backups/logs-2026-12-16/` (d1: field and battles fine, then the low-memory launch's
+freeze; d2: the freeze in a normal launch; d3: the old mixer on the title). Next steps:
+- A long old-mixer run on the title.
+- If that doesn't freeze: what differs for a stream on the CPU path in DSP mode (the ring and channel 0,
+  the sound lock taken every tick), and who holds core 0 above 0x18 (the ndsp thread's priority and core?).
+
+**Not new, found on the way:**
+- **The title screen as an Old 3DS:** ~15 fps (game 38 ms a frame, the 3D's thread ~15 ms). Its music
+  stream is refilled from the game's replies, taken once a frame, so they come too late: noise and
+  distortion in the music, with the old mixer too. It went unnoticed because the user's fast boot skips the
+  title. Last on the user's list: not gameplay.
+- **Starting the game again without restarting the console** gives it a smaller memory split (22.9 MB heap
+  + 22.9 MB linear instead of 53.6 + 32 MB): leftovers in RAM. The user says it has always been so. With
+  that, linear memory runs out and the 3D slows down. A bug for later.
+
+**Measured and dropped:**
+- **The geometry engine** (`arm_profile.py` on the console's battle recordings): 3.26 M instructions a
+  scene, no function over 12%. Keeping the normals' colours over matrix commands that don't change the
+  vector matrix: checksum-identical on all 14 recordings, but no gain. Battles set their matrices in
+  mode 2, so the vector matrix really changes ~1,000 times a scene, and comparing it cost more than it
+  saved.
+- **Thumb code for the game:** not possible. ARMv6K has only Thumb-1, which GCC won't combine with the
+  hard-float ABI.
+- **Memory (`PORT_MEM_BENCH=1`, debug builds: cycles a 32-byte line at 268 MHz without the L2):**
+  - Hot/cold whole-line writes: 11/21. One word per cold line: 55.
+  - Hot/cold reads: 5.5/50 (one word a line), 64 for a whole cold line.
+  - Writes don't allocate: a line read right after its write is still a full miss.
+  - So the cache model's 141K write misses a battle scene are 28.6K lines (`arm_profile.py --cache` now
+    counts them), about 0.3-1.4 M cycles. The 18K read misses (~3.4 ms a scene) are spread thinly. Little
+    to gain from rearranging the geometry's buffers.
