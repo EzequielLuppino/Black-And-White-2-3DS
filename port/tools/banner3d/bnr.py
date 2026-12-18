@@ -1,9 +1,9 @@
 """A HOME Menu banner file (.bnr, a CBMD) from a CGFX and a sound, in plain
 Python, as bannertool's makebanner -ci lays it out: the CBMD header, the CGFX
-LZ11-compressed at 0x88, then the sound as a BCWAV (16-bit PCM, mono).
+LZ11-compressed at 0x88, then the sound as a BCWAV (16-bit PCM, mono or stereo).
 
-    bnr.banner(cgfx_bytes, samples=None, rate=22050) -> bytes
-    (samples: 16-bit mono samples; None: a second of silence, as the port's
+    bnr.banner(cgfx_bytes, samples=None, rate=22050, channels=1) -> bytes
+    (samples: 16-bit samples, each channel's in turn; None: a second of silence, as the port's
     build_cia.sh gives bannertool)"""
 import struct
 
@@ -71,19 +71,25 @@ def lz11(data):
     return bytes(out)
 
 
-def bcwav(samples, rate):
-    """A mono 16-bit PCM BCWAV of samples, laid out as bannertool's."""
+def bcwav(samples, rate, channels=1):
+    """A 16-bit PCM BCWAV of samples (each channel's in turn when stereo,
+    as bannertool's makecwav keeps them), laid out as bannertool's."""
+    n = len(samples) // channels
     pcm = struct.pack("<%dh" % len(samples), *samples)
     data_block = b"DATA" + struct.pack("<I", 0x20 + len(pcm)) + bytes(0x18) + pcm
-    info = bytearray(b"INFO" + struct.pack("<I", 0x40))
+    table = 4 + 8 * channels                                   # the channel infos' table
+    info = bytearray(b"INFO" + struct.pack("<I", 0))
     info += struct.pack("<BBH", 1, 0, 0)                       # PCM16, no loop
-    info += struct.pack("<IIII", rate, 0, len(samples), 0)    # rate, loop start, loop end, reserved
-    info += struct.pack("<I", 1)                               # one channel
-    info += struct.pack("<HHi", 0x7100, 0, 0x0C)               # its info, 0x0C after the table
-    info += struct.pack("<HHi", 0x1F00, 0, 0x18)               # its samples: 0x18 into DATA's data
-    info += struct.pack("<HHi", 0, 0, -1)                      # no ADPCM info
-    info += struct.pack("<I", 0)
-    info += bytes(0x40 - len(info))
+    info += struct.pack("<IIII", rate, 0, n, 0)               # rate, loop start, loop end, reserved
+    info += struct.pack("<I", channels)
+    for c in range(channels):                                  # each channel's info, after the table
+        info += struct.pack("<HHi", 0x7100, 0, table + 0x14 * c)
+    for c in range(channels):                                  # its samples, 0x18 + its place into DATA's data
+        info += struct.pack("<HHi", 0x1F00, 0, 0x18 + 2 * n * c)
+        info += struct.pack("<HHi", 0, 0, -1)                  # no ADPCM info
+        info += struct.pack("<I", 0)
+    info += bytes(-len(info) % 0x20)
+    info[4:8] = struct.pack("<I", len(info))
     size = 0x40 + len(info) + len(data_block)
     head = bytearray(b"CWAV" + struct.pack("<HHII", 0xFEFF, 0x40, 0x02010000, size))
     head += struct.pack("<HH", 2, 0)
@@ -93,8 +99,10 @@ def bcwav(samples, rate):
     return bytes(head + info + data_block)
 
 
-def banner(cgfx, samples=None, rate=22050):
-    """The .bnr's bytes: the CBMD with the CGFX (for every region) and the sound."""
+def banner(cgfx, samples=None, rate=22050, channels=1):
+    """The .bnr's bytes: the CBMD with the CGFX (for every region) and the sound
+    (a mono sound plays as a row of beeps on the HOME Menu: give a sound
+    stereo, at 44100 Hz)."""
     if samples is None:
         samples = [0] * rate
     packed = lz11(cgfx)
@@ -106,7 +114,7 @@ def banner(cgfx, samples=None, rate=22050):
     head += struct.pack("<I", cwav_at)
     out = head + packed
     out += bytes(cwav_at - len(out))
-    return bytes(out + bcwav(samples, rate))
+    return bytes(out + bcwav(samples, rate, channels))
 
 
 def unlz11(data):

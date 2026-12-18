@@ -1066,13 +1066,15 @@ sh port/tools/build_cia.sh black2.nds # the animated 3D banner, from your ROM
 # -> port/build/3ds/game/Black-And-White-2-3DS.cia; install it with FBI
 ```
 
-The icon is libctru's default and the banner's sound is silent. The flat
-banner is the project's own art (the vortex and the title,
+The public `.cia`'s icon is libctru's default and its flat banner's sound is
+silent; made with your ROM, the icon is the game's own (the DS's cartridge
+icon) and the 3D banner plays the title screen's Kyurem cry. The flat banner
+is the project's own art (the vortex and the title,
 `port/tools/banner3d/dev/make_flat_banner.py`). The 3D banner
-([port/tools/banner3d](../port/tools/banner3d/README.md)) is the title
-screen's Kyurem, read from your ROM when the `.cia` is made (Black Kyurem from
-Black 2, White Kyurem from White 2), playing its idle loop on a turntable in
-front of the vortex. `make_banner.py` makes it with Python alone and can also
+([port/tools/banner3d](../port/tools/banner3d/README.md)) is the story
+cutscene's Kyurem, read from your ROM when the `.cia` is made (Black Kyurem
+from Black 2, White Kyurem from White 2), crouching, lunging and rearing up on
+a turntable in front of the vortex. `make_banner.py` makes it with Python alone and can also
 put it into an existing `.cia` (the release's), so players don't need a build
 environment: `python3 port/tools/banner3d/make_banner.py your.nds
 Black-And-White-2-3DS.cia`. Its README lists what the HOME Menu needs, each
@@ -1080,8 +1082,8 @@ learnt from a frozen or crashed HOME Menu on hardware.
 
 The `.cia` contains the port's program (the game's compiled code), not the
 ROM's data: it still reads the private pack from `sdmc:/3ds/Black-And-White-2-3DS`.
-With the 3D banner it also holds the game's Kyurem model, so that one is for
-your own use: do not share it. Like the data pack, `.cia` files are gitignored.
+With the 3D banner it also holds the game's Kyurem model, cry and icon, so that
+one is for your own use: do not share it. Like the data pack, `.cia` files are gitignored.
 
 ### The debug harness (`PORT_DEBUG=1`)
 

@@ -22,7 +22,14 @@ by GabeSud0/pokeplatinum-3ds; written here for this project:
   8. the two hashes pycgfx writes in each material (Python's hash() of a
      tuple of numbers) are worked out as a 64-bit CPython does, on any
      Python, so the same scene always makes the same CGFX
-     (pokeplatinum-3ds's fix)."""
+     (pokeplatinum-3ds's fix).
+  9. the cards (the vortex and the title) are billboards: the HOME Menu
+     spins a banner's model faster when the upper screen is moved, and the
+     autorotate only undoes its steady spin; a billboard bone faces the
+     camera whatever its parents' turn, so only the Kyurem spins. The cards
+     are drawn around their bone at the scene's centre, on the spin axis;
+  10. the "_spin" turntable starts at SPIN_START (a quarter turn
+     counter-clockwise, seen from above: it looked better on hardware)."""
 import importlib.util
 import itertools
 import math
@@ -33,6 +40,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PYCGFX = os.path.join(HERE, "pycgfx")
 CGFX_LIMIT = 0x80000          # the HOME Menu's limit for a banner's CGFX
 FRAMES_PER_SECOND = 60.0      # pycgfx's animation frames
+BILLBOARDS = ("vortex", "title")   # (9.) the bones of the cards
+SPIN_START = math.pi / 2           # (10.) radians around y, counter-clockwise seen from above
 
 
 def _batched(iterable, n):
@@ -90,6 +99,7 @@ def convert(gltf_path):
     from cgfx.canm import (FloatAnimationCurve, FloatSegment, InterpolationType, QuantizationType,
                            RepeatMethod, StepLinear64Key)
     from cgfx.mtob import ConstantColorSource, MTOBFlag
+    from cgfx.sobj import BillboardMode
 
     gltf = gltflib.GLTF.load(gltf_path, load_file_resources=True)
     scene = pycgfx.convert_gltf(gltf)
@@ -103,6 +113,9 @@ def convert(gltf_path):
         sobj_mesh.mesh_node_name = bones[mesh_node[name]]
     # 2.
     bones.dict.regenerate()
+    # 9.
+    for name in BILLBOARDS:
+        bones[name].billboard_mode = BillboardMode.World
     # 3. and 4.
     blend = {m.name for m in (gltf.model.materials or []) if m.alphaMode == "BLEND"}
     for name in cmdl.materials:
@@ -132,7 +145,7 @@ def convert(gltf_path):
                     curve.end_frame = max(sg.end_frame for sg in curve.segments)
                     curve.pre_repeat_method = curve.post_repeat_method = RepeatMethod.Repeat
 
-        def linear_turn(bone, radians):
+        def linear_turn(bone, radians, start=0.0):
             bone.rot_x = bone.rot_z = None
             bone.scale_x = bone.scale_y = bone.scale_z = None
             bone.pos_x = bone.pos_y = bone.pos_z = None
@@ -141,7 +154,7 @@ def convert(gltf_path):
             curve.pre_repeat_method = curve.post_repeat_method = RepeatMethod.Repeat
             seg.start_frame, seg.end_frame = 0.0, frames
             seg.interpolation, seg.quantization = InterpolationType.Linear, QuantizationType.StepLinear64
-            seg.keys = [StepLinear64Key(0.0, 0.0), StepLinear64Key(frames, radians)]
+            seg.keys = [StepLinear64Key(0.0, start), StepLinear64Key(frames, start + radians)]
             curve.segments.append(seg)
             bone.rot_y = curve
 
@@ -153,7 +166,7 @@ def convert(gltf_path):
         # 7.
         for member in animation.member_animations_data:
             if member.endswith("_spin"):
-                linear_turn(animation.member_animations_data[member], -2 * math.pi)
+                linear_turn(animation.member_animations_data[member], -2 * math.pi, SPIN_START)
     raw = pycgfx.write(scene)
     if len(raw) > CGFX_LIMIT:
         raise ValueError(f"the banner's CGFX is {len(raw)} bytes, over the HOME Menu's {CGFX_LIMIT}")

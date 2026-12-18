@@ -65,3 +65,34 @@ def narc_member(narc, index):
     p += struct.unpack_from("<I", narc, p + 4)[0]          # BTNF
     base = p + 8                                           # GMIF's data
     return narc[base + start:base + end]
+
+
+def sdat(rom):
+    """The ROM's sound archive (SDAT): the NitroFS file that starts with it."""
+    fat_off, fat_size = struct.unpack_from("<II", rom, 0x48)
+    for k in range(fat_size // 8):
+        start, end = struct.unpack_from("<II", rom, fat_off + k * 8)
+        if rom[start:start + 4] == b"SDAT" and end - start > 0x40:
+            return bytes(rom[start:end])
+    raise ValueError("this ROM has no sound archive")
+
+
+def sdat_wave(sdat_bytes, wave_arc):
+    """(rate, samples) of the first wave of the SDAT's wave archive wave_arc,
+    an 8-bit PCM one (a Pokemon's cry), the samples signed."""
+    info, _, fat, _ = struct.unpack_from("<IIII", sdat_bytes, 0x18)
+    record = info + struct.unpack_from("<I", sdat_bytes, info + 8 + 3 * 4)[0]   # WAVEARC
+    count = struct.unpack_from("<I", sdat_bytes, record)[0]
+    if wave_arc >= count:
+        raise ValueError(f"the sound archive has {count} wave archives, not {wave_arc + 1}")
+    entry = struct.unpack_from("<I", sdat_bytes, record + 4 + wave_arc * 4)[0]
+    file_id = struct.unpack_from("<I", sdat_bytes, info + entry)[0] & 0xFFFFFF
+    start, size = struct.unpack_from("<II", sdat_bytes, fat + 12 + file_id * 16)
+    swar = sdat_bytes[start:start + size]
+    if swar[:4] != b"SWAR":
+        raise ValueError(f"wave archive {wave_arc} isn't a SWAR")
+    wave = struct.unpack_from("<I", swar, 0x3C)[0]
+    fmt, _, rate = struct.unpack_from("<BBH", swar, wave)
+    if fmt != 0:
+        raise ValueError(f"wave archive {wave_arc}'s wave isn't 8-bit PCM")
+    return rate, [b - 256 if b > 127 else b for b in swar[wave + 12:]]

@@ -1,7 +1,7 @@
-"""A CIA with its banner replaced (cia.replace_banner), in plain Python, for
+"""A CIA with its banner (and icon) replaced (cia.replace_files), in plain Python, for
 the port's own CIA (makerom's: one content, an unencrypted NCCH whose ExeFS is
 its last region, no RomFS). What changes, and so what is worked out again:
-the ExeFS's banner file and its SHA-256 in the ExeFS header, the ExeFS's size
+the ExeFS's files and their SHA-256s in the ExeFS header, the ExeFS's size
 and its header's hash in the NCCH header, the NCCH's size, the content's size
 and SHA-256 in the TMD (and the TMD's hashes over its records), and the CIA
 header's content size. The signatures stay makerom's (homebrew CIAs aren't
@@ -21,8 +21,8 @@ def _sig_size(sig_type):
             0x10003: 0x200 + 0x3C, 0x10004: 0x100 + 0x3C, 0x10005: 0x3C + 0x40}[sig_type]
 
 
-def replace_banner(cia, banner):
-    """The CIA's bytes with its ExeFS banner replaced by banner (bytes)."""
+def _open(cia):
+    """The CIA's parts, and its ExeFS's files as [name, bytes]."""
     cia = bytes(cia)
     hdr, typ, ver, cert, tik, tmd, meta, csize = struct.unpack_from("<IHHIIIIQ", cia, 0)
     tmd_at = _align(hdr) + _align(cert) + _align(tik)
@@ -51,11 +51,35 @@ def replace_banner(cia, banner):
         name, off, size = struct.unpack_from("<8sII", exefs, k * 16)
         if name.rstrip(b"\0"):
             files.append([name, bytes(exefs[0x200 + off:0x200 + off + size])])
-    if not any(f[0].rstrip(b"\0") == b"banner" for f in files):
-        raise ValueError("the ExeFS has no banner")
+    return (cia, tmd_at, content_at, meta_at, meta, tmd_b, th, count, rec, ncch, exefs_off, exefs_hash_size), files
+
+
+def read_file(cia, name):
+    """The bytes of the ExeFS file name ("banner", "icon") of the CIA."""
+    _, files = _open(cia)
     for f in files:
-        if f[0].rstrip(b"\0") == b"banner":
-            f[1] = bytes(banner)
+        if f[0].rstrip(b"\0") == name.encode():
+            return f[1]
+    raise ValueError(f"the ExeFS has no {name}")
+
+
+def replace_banner(cia, banner):
+    """The CIA's bytes with its ExeFS banner replaced by banner (bytes)."""
+    return replace_files(cia, {"banner": banner})
+
+
+def replace_files(cia, new):
+    """The CIA's bytes with ExeFS files replaced: new maps their names to bytes."""
+    (cia, tmd_at, content_at, meta_at, meta, tmd_b, th, count, rec, ncch, exefs_off,
+     exefs_hash_size), files = _open(cia)
+    names = {f[0].rstrip(b"\0").decode() for f in files}
+    for name in new:
+        if name not in names:
+            raise ValueError(f"the ExeFS has no {name}")
+    for f in files:
+        name = f[0].rstrip(b"\0").decode()
+        if name in new:
+            f[1] = bytes(new[name])
     # the ExeFS again: header, then each file at a 0x200 boundary
     head = bytearray(0x200)
     body = bytearray()
