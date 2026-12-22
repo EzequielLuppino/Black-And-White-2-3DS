@@ -248,7 +248,9 @@ void NitroPort_Log(const char *fmt, ...)
                 return;
             }
         }
-        if (sLogTotal > (1u << 20)) {
+        /* (the memory lines kept past the cap: the closing one says what
+         * the next launch will find) */
+        if (sLogTotal > (1u << 20) && strncmp(fmt, "[memory]", 8) != 0) {
             return;
         }
         sLogTotal += strlen(fmt) + 16;
@@ -7189,6 +7191,27 @@ static void StopAt(int stage)
     exit(0);
 }
 
+/* The console's memory, as the system counts it: the application's region
+ * (where the game's heaps come from), the system's and the base region. A
+ * launch that got less than the one before shows here what still held it
+ * (the "leftovers" seen when the game starts again without a restart). */
+static void LogMemoryRegions(const char *when)
+{
+    extern u32 __ctru_heap_size, __ctru_linear_heap_size;
+
+    NitroPort_Log("[memory] %s: application %lu KB used of %lu (%lu free); system %lu of %lu; base %lu of %lu; "
+                  "this program's heaps %lu + %lu KB linear; %s",
+                  when, (unsigned long)(osGetMemRegionUsed(MEMREGION_APPLICATION) / 1024),
+                  (unsigned long)(osGetMemRegionSize(MEMREGION_APPLICATION) / 1024),
+                  (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION) / 1024),
+                  (unsigned long)(osGetMemRegionUsed(MEMREGION_SYSTEM) / 1024),
+                  (unsigned long)(osGetMemRegionSize(MEMREGION_SYSTEM) / 1024),
+                  (unsigned long)(osGetMemRegionUsed(MEMREGION_BASE) / 1024),
+                  (unsigned long)(osGetMemRegionSize(MEMREGION_BASE) / 1024),
+                  (unsigned long)(__ctru_heap_size / 1024), (unsigned long)(__ctru_linear_heap_size / 1024),
+                  envIsHomebrew() ? "a 3dsx (the Homebrew Launcher)" : "the CIA");
+}
+
 int main(int argc, char **argv)
 {
     bool isNew3ds = false;
@@ -7261,6 +7284,7 @@ int main(int argc, char **argv)
         setvbuf(sLog, NULL, _IOFBF, 64 * 1024);
     }
     NitroPort_Log("[pokebw2] main (build 2026-12-05-perf)");
+    LogMemoryRegions("at start");
 
     /* env.txt's switches, before the parts that read them at start-up
      * (PORT_GPU, PORT_GPU_AB). Debug_Init does this too. */
@@ -7870,6 +7894,7 @@ int main(int argc, char **argv)
     NitroPort_Log("[pokebw2] closing: the screens");
     LogFlush();
     gfxExit();
+    LogMemoryRegions("closing");
     NitroPort_Log("[pokebw2] closed %s", restarting ? "to restart" : "from the HOME menu");
     LogFlush();
     NitroPort_CardFlush();

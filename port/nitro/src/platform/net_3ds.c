@@ -509,6 +509,63 @@ static int seq_lt(uint32_t a, uint32_t b)
     return (int32_t)(a - b) < 0;
 }
 
+/* GameSpy's profile server (port 29900), plain text: the exchange logged,
+ * the login's secrets masked (the tokens and proofs as "*"), so a refusal
+ * the game only shows as a number says which step it was. */
+static void gs_log(uint16_t port, const char *dir, const uint8_t *p, int n)
+{
+    static const char *const secret[] = { "authtoken", "lt", "proof", "response", "challenge", "sesskey",
+                                          "passenc", "password", "partnerchallenge", "cdkey" };
+    char text[600];
+    int k, m = 0, mask = 0;
+
+    if (port != 29900 && port != 29901) {
+        return;
+    }
+    for (k = 0; k < n && m < (int)sizeof(text) - 2; k++) {
+        char c = p[k] >= 0x20 && p[k] < 0x7F ? (char)p[k] : '.';
+
+        if (c == '\\') {
+            /* (a key starts after an odd backslash, a value after an even) */
+            int j, keyLen = 0;
+            const uint8_t *key = p + k + 1;
+
+            mask = 0;
+            {
+                while (k + 1 + keyLen < n && key[keyLen] != '\\') {
+                    keyLen++;
+                }
+                for (j = 0; j < (int)(sizeof(secret) / sizeof(secret[0])); j++) {
+                    if ((int)strlen(secret[j]) == keyLen && memcmp(secret[j], key, keyLen) == 0) {
+                        /* (the key, then its value masked) */
+                        int w;
+
+                        text[m++] = '\\';
+                        for (w = 0; w < keyLen && m < (int)sizeof(text) - 3; w++) {
+                            text[m++] = (char)key[w];
+                        }
+                        text[m++] = '\\';
+                        text[m++] = '*';
+                        k += keyLen + 1;
+                        mask = 1;
+                        break;
+                    }
+                }
+                if (mask) {
+                    continue;
+                }
+            }
+            text[m++] = c;
+            continue;
+        }
+        if (!mask) {
+            text[m++] = c;
+        }
+    }
+    text[m] = '\0';
+    NitroPort_Log("[net] GameSpy %s (%d bytes): %s", dir, n, text);
+}
+
 static void tcp_segment(Tcp *t, uint32_t seq, uint8_t flags, const uint8_t *data, uint32_t len)
 {
     uint8_t seg[FRAME_MAX];
@@ -727,6 +784,7 @@ static void tcp_in(uint32_t dip, const uint8_t *seg, uint32_t len)
         int n = send(t->sock, data, dlen, 0);
 
         if (n > 0) {
+            gs_log(t->dport, "from the game", data, n);
             t->rcvNxt += (uint32_t)n;
             t->toServer += (uint32_t)n;
         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -802,6 +860,7 @@ static int tcp_poll(void)
             int n = recv(t->sock, t->buf + t->bufLen, space, 0);
 
             if (n > 0) {
+                gs_log(t->dport, "from the server", t->buf + t->bufLen, n);
                 t->bufLen += (uint32_t)n;
                 t->toGame += (uint32_t)n;
                 busy = 1;
@@ -922,9 +981,16 @@ static void packet_in(const uint8_t *f, uint32_t len)
     }
 }
 
+/* (the socket service's buffer, when this code started the service: the
+ * service keeps it mapped until socExit, past the program's end -- 1 MB of
+ * the game's memory gone from every later launch until the console
+ * restarts) */
+static u32 *sSocCtx;
+static int sSocOwned;
+
 static int sock_ready(void)
 {
-    static u32 *ctx;
+    u32 *ctx = sSocCtx;
     static int ok, told;
     Result rc;
 
@@ -932,7 +998,7 @@ static int sock_ready(void)
         return 1;
     }
     if (ctx == NULL) {
-        ctx = memalign(0x1000, 0x100000);
+        ctx = sSocCtx = memalign(0x1000, 0x100000);
         if (ctx == NULL) {
             return 0;
         }
@@ -947,7 +1013,7 @@ static int sock_ready(void)
         if (probe >= 0) {
             closesocket(probe);
             free(ctx);
-            ctx = NULL;
+            sSocCtx = NULL;
             ok = 1;
             aptSetSleepAllowed(false);
             NitroPort_Log("[net] the 3DS's network is up (the socket service already started)");
@@ -962,6 +1028,7 @@ static int sock_ready(void)
         return 0;
     }
     ok = 1;
+    sSocOwned = 1;
     aptSetSleepAllowed(false);
     NitroPort_Log("[net] the 3DS's network is up");
     return 1;
@@ -1072,8 +1139,17 @@ void NitroPort_NetShutdown(void)
     if (sThreadStarted) {
         sQuit = 1;
         LightEvent_Signal(&sWake);
-        threadJoin(sNetThread, 500000000ULL);
+        if (R_FAILED(threadJoin(sNetThread, 500000000ULL))) {
+            /* (its sockets still in use: left to the system) */
+            NitroPort_Log("[net] closing: the network's thread still busy, the sockets left open");
+            return;
+        }
         sThreadStarted = 0;
+    }
+    if (sSocOwned) {
+        socExit();
+        sSocOwned = 0;
+        NitroPort_Log("[net] closing: the socket service given back");
     }
 }
 

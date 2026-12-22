@@ -74,8 +74,11 @@ up in the game: its Wi-Fi settings are already there.
   while you were away), Random Matchup (free battles in every format) and the Wi-Fi Club (battles and trades
   with friends). Rating battles, Wi-Fi competitions and Game Sync need the Pokémon Global Link, which no
   replacement offers: a rating battle stops with the game's error message and goes back.
-- The public servers haven't been tested with this version yet. Kaeru WFC sends DS games on to Wiimmfi, which
-  reported a security breach in November 2026: check their status before you connect.
+- Tested on the public servers in December 2026: the GTS works through Kaeru WFC, which sends DS games on to
+  Wiimmfi. Keep `wfc_dns` at Kaeru's address: Wiimmfi's own DNS no longer takes a DS's connection (error 20100).
+  Random Matchup fails on Wiimmfi's side for now. Wiimmfi reported a security breach in November 2026.
+- Error 60000 means that the save was registered on another server (your own, for instance): the game finds a
+  different profile on this one and stops. A save has to stay with the server it first connected to.
 - To run a server of your own on your computer, see [port/tools/wfc_local](port/tools/wfc_local/README.md): it
   takes `wfc_dns` set to your computer's address, `wfc_port_shift 10000` and its `wfc-ca.txt` in the game's folder.
 

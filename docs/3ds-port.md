@@ -2680,7 +2680,7 @@ freeze; d2: the freeze in a normal launch; d3: the old mixer on the title). Next
   title. Last on the user's list: not gameplay.
 - **Starting the game again without restarting the console** gives it a smaller memory split (22.9 MB heap
   + 22.9 MB linear instead of 53.6 + 32 MB): leftovers in RAM. The user says it has always been so. With
-  that, linear memory runs out and the 3D slows down. A bug for later.
+  that, linear memory runs out and the 3D slows down. Fixed on 2026-12-22 (below).
 
 **Measured and dropped:**
 - **The geometry engine** (`arm_profile.py` on the console's battle recordings): 3.26 M instructions a
@@ -2740,3 +2740,21 @@ route next to it. In its slow windows, engine A's 2D drawing takes 7-13 ms a fra
 drifting snowflakes are sprites, and their movement forces big redraws. Core 1 fills up too (the geometry
 11-21 ms, engine B 5-19 ms in a window). Next for the town: engine A's 2D with many moving sprites (the
 user: later).
+
+**The leftovers in RAM, and the public servers (2026-12-22).**
+- **What was leaking:** the game's online code (`net_3ds.c`) started the socket service with a 1 MB buffer
+  and never closed it. The service keeps a buffer mapped past the program's end, so the memory stayed taken
+  until the console restarted. The user saw it mostly after pushing builds over ftpd: the display fell back
+  to DS-sized pixels (`port_compose_pica.c`'s low-memory fallback) and the game slowed down.
+- **The fix:** `NitroPort_NetShutdown` now calls `socExit`. `[memory]` lines in log.txt give the memory
+  regions at start and on closing. On the console: five launches in a row without a restart, with ftpd
+  between them, each got the full 55.8 MB heap + 32 MB linear.
+- **Wiimmfi:** its own DNS (95.217.77.181) now refuses the DS's SSL (RC4: a handshake failure alert
+  after the client hello), so the game shows error 20100. Kaeru WFC (178.62.43.212, the default) takes it
+  and passes it on to Wiimmfi.
+- **Error 60000** (`dwc_login.c`): the save's profile ID didn't match the server's. The user's save had
+  profile 1 from `port/tools/wfc_local`. Clearing `WifiList.myUserData`'s authenticated login and profile
+  ID, and fixing its CRC-32, the block's CRC-16 and the CRC table in both copies (block 30 at 0x1aa00),
+  made the game register again. After that, the GTS's requests to pkmn-classic all went through.
+- **The GameSpy log:** the profile server's plain-text exchange (port 29900) is logged as `[net] GameSpy`
+  lines, with the tokens, proofs and challenges masked.
