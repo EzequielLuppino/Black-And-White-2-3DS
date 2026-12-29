@@ -2828,3 +2828,15 @@ On the console (Old 3DS mode, one session, the same route, a battle each): with 
 new 3D pictures a second (14.2 without)**, gaps of 5+ V-blanks 14% (29%), scenes left out 3.8 a second
 (6.9), the game 44.5 fps (43.1); battles about the same. The user: smoother. Now the game itself (~44 fps,
 a scene every other frame: ~22 scenes a second) is most of the limit: core 0 next.
+
+**Core 0 as an Old 3DS, profiled (2026-12-29).** `make PORT_PROF=1` (debug) with `PORT_PROF=1` in env.txt:
+the sampler on core 0 now decides by core 0's priorities who runs (the 3D's drawing thread above the game's,
+then the game's, then the geometry's second stage; the geometry thread counted only on core 0) and splits
+the frame hook by its places (new `NITRO_WHERE` markers for the display's steps). It used to count the
+geometry first, so with it on core 1 every busy moment of it was core 0's, and the 3D's drawing never.
+Walking in the field, with the draw groups' cache: the 3D's drawing thread 25.9% of core 0, the game's code
+30.6% (a quarter of it under `GFL_G3DSysDispatchDraw`: the port's GX side), the frame hook 24.1% (the 2D
+13.2%, the blit 5.3%, the top screen's compose 3.4%), the second stage 10.4%, idle 6.8%.
+
+**START+SELECT held a second closes the game** (debug builds; not with L, R, ZL or ZR held): the same close as
+the HOME menu's (`sGameTerminated`), for testing.

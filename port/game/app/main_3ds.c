@@ -966,7 +966,8 @@ void __cyg_profile_func_exit(void *fn, void *site)
 }
 
 #define PROF_SLOTS 4096
-static u32 sProfCat[6];   /* (game, geometry, 3D drawing, game waiting, idle, table full) */
+static u32 sProfCat[8];   /* (game, geometry, 3D drawing, other, idle, table full, the frame hook, second stage) */
+static int sGpuFirst;   /* (defined below, StartGpuThread: the 3D's drawing thread above the game's) */
 static uintptr_t sProfAddr[2][PROF_SLOTS];
 static u32 sProfCount[2][PROF_SLOTS];
 
@@ -996,24 +997,56 @@ static void ProfSpin(void *arg)
     }
 }
 
+/* (the hook's places, by its NITRO_WHERE(0) text, for the [prof] lines) */
+#define PROF_WHERES 24
+static const char *sProfWhere[PROF_WHERES];
+static u32 sProfWhereCount[PROF_WHERES];
+/* (the geometry thread on core 1, an Old 3DS: not core 0's, StartGeometryThread) */
+static int sProfGeoElsewhere;
+
 static void ProfSample(void)
 {
-    const char *g = NitroPort_Where[0], *geo = NitroPort_Where[1], *gpu = NitroPort_Where[3];
+    const char *g = NitroPort_Where[0], *geo = NitroPort_Where[1], *gpu = NitroPort_Where[3],
+               *stageB = NitroPort_Where[2];
     int gameWaits = g != NULL && strstr(g, "wait") != NULL;
     static u32 lastIdle;
     u32 idle = sProfIdleTick;
 
+    /* Who runs on core 0 now, by core 0's priorities: the 3D's drawing
+     * thread above the game's (as an Old 3DS, sGpuFirst), then the
+     * game's, then the geometry's second stage below it. The geometry
+     * thread only when it's on core 0. (It was the geometry first, then
+     * the game, then the 3D's: with the geometry on core 1, each of its
+     * busy moments counted as core 0's, and the 3D's drawing never,
+     * 2026-12-29) */
     if (idle != lastIdle) {
         lastIdle = idle;
         sProfCat[4]++;
-    } else if (ProfBusy(geo)) {
+    } else if (sGpuFirst && ProfBusy(gpu)) {
+        sProfCat[2]++;
+    } else if (!sProfGeoElsewhere && ProfBusy(geo)) {
         sProfCat[1]++;
         ProfNote(1, (uintptr_t)sProfGeoSlot);
+    } else if (!gameWaits && g != NULL &&
+               (strncmp(g, "game: frame hook", 16) == 0 || strcmp(g, "game: the frame hook") == 0)) {
+        /* (the port's frame code: its place) */
+        int k;
+
+        sProfCat[6]++;
+        for (k = 0; k < PROF_WHERES; k++) {
+            if (sProfWhere[k] == g || sProfWhere[k] == NULL) {
+                sProfWhere[k] = g;
+                sProfWhereCount[k]++;
+                break;
+            }
+        }
     } else if (!gameWaits) {
         sProfCat[0]++;
         ProfNote(0, (uintptr_t)sProfSlot);
-    } else if (ProfBusy(gpu)) {
+    } else if (!sGpuFirst && ProfBusy(gpu)) {
         sProfCat[2]++;
+    } else if (ProfBusy(stageB)) {
+        sProfCat[7]++;
     } else {
         sProfCat[3]++;
     }
@@ -1023,9 +1056,16 @@ static void ProfDump(void)
 {
     int n, k, t;
 
-    NitroPort_Log("[prof] samples: game %lu, geometry %lu, 3D drawing %lu, game waiting %lu, idle %lu, lost %lu",
-                  (unsigned long)sProfCat[0], (unsigned long)sProfCat[1], (unsigned long)sProfCat[2],
-                  (unsigned long)sProfCat[3], (unsigned long)sProfCat[4], (unsigned long)sProfCat[5]);
+    NitroPort_Log("[prof] samples: game %lu, the frame hook %lu, geometry %lu, 3D drawing %lu, second stage %lu, "
+                  "other %lu, idle %lu, lost %lu",
+                  (unsigned long)sProfCat[0], (unsigned long)sProfCat[6], (unsigned long)sProfCat[1],
+                  (unsigned long)sProfCat[2], (unsigned long)sProfCat[7], (unsigned long)sProfCat[3],
+                  (unsigned long)sProfCat[4], (unsigned long)sProfCat[5]);
+    for (k = 0; k < PROF_WHERES && sProfWhere[k] != NULL; k++) {
+        NitroPort_Log("[prof] hook %lu: %s", (unsigned long)sProfWhereCount[k], sProfWhere[k]);
+        sProfWhere[k] = NULL;
+        sProfWhereCount[k] = 0;
+    }
     for (t = 0; t < 2; t++) {
         for (n = 0; n < 40; n++) {
             int best = -1;
@@ -3698,6 +3738,7 @@ static void DisplayFrame(u64 perfT0)
 #endif
 
     RawPrepStart();
+    NITRO_WHERE(0, "game: frame hook: the display: the 2D (both engines)");
     /* The DS's two pictures, from the display state as the game left it
      * for this frame: each engine in two layers (what is behind the 3D and
      * what is in front), then the 3D between them. */
@@ -3901,6 +3942,7 @@ static void DisplayFrame(u64 perfT0)
     }
 #if PORT_DEBUG
     perfT2 = svcGetSystemTick();
+    NITRO_WHERE(0, "game: frame hook: the display: the 3D image's conversion");
 #endif
     RawPrepWait();
     {
@@ -4014,6 +4056,7 @@ static void DisplayFrame(u64 perfT0)
         }
 #if PORT_DEBUG
         perfT2b = svcGetSystemTick();   /* (the image's conversion done) */
+        NITRO_WHERE(0, "game: frame hook: the display: the top screen's compose");
 #endif
         if (gpuCompose) {
             /* (the GPU's: its inputs, for PresentQueue) */
@@ -4061,6 +4104,7 @@ static void DisplayFrame(u64 perfT0)
         }
 #if PORT_DEBUG
         perfT2c = svcGetSystemTick();   /* (the top screen's compose done) */
+        NITRO_WHERE(0, "game: frame hook: the display: the bottom screen");
 #endif
         /* The display capture, when the game armed it: engine A's composite
          * into VRAM, which the sub engine's bitmap shows (its dual-3D trick:
@@ -4185,6 +4229,7 @@ static void DisplayFrame(u64 perfT0)
 #if PORT_DEBUG
     PROBE_END(2, "aontop");
     perfT3 = svcGetSystemTick();
+    NITRO_WHERE(0, "game: frame hook: the display: the screens' blit");
 #endif
     {
         u16 *fbTop = NULL;
@@ -4387,6 +4432,7 @@ static void DisplayFrame(u64 perfT0)
 presented:
 #if PORT_DEBUG
     perfT4 = svcGetSystemTick();
+    NITRO_WHERE(0, "game: frame hook: the display: waits for the V-blank");
 #endif
     if (sPresentFifoFrame) {
         sPresentFifoFrame = 0;   /* (paced by the queue's room instead) */
@@ -5050,6 +5096,8 @@ static void Bench2D(void)
 }
 #endif
 
+static volatile int sGameTerminated;   /* (defined below, NitroPort_Terminate) */
+
 void NitroPort_OnFrame(void)
 {
     u16 held;
@@ -5107,6 +5155,24 @@ void NitroPort_OnFrame(void)
     hidScanInput();
     held = (u16)hidKeysHeld();
 #if PORT_DEBUG
+    {
+        /* (START+SELECT held a second, debug builds: the game closed as from
+         * the HOME menu's Close, for testing: the main thread's close, the
+         * game's thread parked at its next hook. A second, not a press: the
+         * game uses both buttons, and a player's build hasn't it at all) */
+        static unsigned sQuitHeld;
+
+        if ((held & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT) &&
+            !(held & (KEY_L | KEY_R | KEY_ZL | KEY_ZR))) {
+            if (++sQuitHeld == 60) {
+                NitroPort_Log("[pokebw2] START+SELECT held: closing (debug builds)");
+                LogFlush();
+                __atomic_store_n(&sGameTerminated, 1, __ATOMIC_SEQ_CST);
+            }
+        } else {
+            sQuitHeld = 0;
+        }
+    }
     {
         /* (an Old 3DS's GPU path, docs/gpu-vertex-plan.md: L+SELECT turns
          * it off and on as the game runs, R+SELECT tints its polygons
@@ -5437,6 +5503,9 @@ void NitroPort_OnFrame(void)
 #else
             DisplayFrame(0);
 #endif
+            /* (as at the hook's other end: the place until the next hook,
+             * the [prof] lines' "game") */
+            NITRO_WHERE(0, "game: in the game's code (after the frame hook)");
             return;
         }
         /* The display thread: once it has shown the frame before (and its
@@ -7045,6 +7114,9 @@ static void StartGeometryThread(s32 priority)
     if (O3dsMode() && Core1Allowed()) {
         sGxThread = threadCreate(GxThreadMain, NULL, 64 * 1024, priority - 1, 1, false);
         if (sGxThread != NULL) {
+#if PORT_DEBUG
+            sProfGeoElsewhere = 1;
+#endif
             NitroPort_Log("[gx3d] the geometry thread is on core 1");
             return;
         }
