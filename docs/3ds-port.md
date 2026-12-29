@@ -2948,3 +2948,14 @@ extended palettes, VRAM the take doesn't copy). The scripted walk: the BGs' part
 times, worked out 106), engine A's check 720 -> 396 us, B's 882 -> 337; the frame hook's 2D 2.56 -> 2.27 ms; the
 replay's pictures as the console's (the older recordings' one differing each, as before); nothing stale on
 either screen (the user, watching a playback).
+
+**Engine A's take, halved (2026-12-29).** The take timed by part (`[2dsplit] engine A's takes`): ~1.04 ms each
+on the Old 3DS (one every other field frame): copies 165 us, the maps' compare 285, their tiles 581 (the walk
+of 2,312 map entries for the same ~100 tiles each time). Now: each BG's taken tiles are kept as a list, taken
+again from it while its map came out of the take the same (`sTakeGen` unchanged; the BGs before it from their
+lists too, so the walk's de-duplication is the same; not with an H-blank effect); the 32-byte blocks are
+compared word by word inline, not by a `memcmp` call each; each engine's take copies only what its picture
+reads (the registers to 0x400 and engine B's block, its own half of the palettes and OAM: 3-4 KB, not 12).
+The scripted walk: copies 44 us, maps 141, tiles ~200-240; the take ~0.44 ms; the frame hook's 2D ~1.9 ms a
+field frame (2.56 before the BGs' hash was kept). The replay's pictures and redraws as before; nothing wrong on
+either screen (the user, watching a playback).

@@ -2057,6 +2057,23 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                           (unsigned long)(sVramPartSum[3] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
             memset(sVramPartSum, 0, sizeof(sVramPartSum));
             {
+                extern uint64_t NitroPort_Render2DTakePart[4];
+                extern unsigned NitroPort_Render2DTakeCount[3];
+                const u64 us = SYSCLOCK_ARM11 / 1000000;
+                unsigned n = NitroPort_Render2DTakeCount[0] ? NitroPort_Render2DTakeCount[0] : 1;
+
+                NitroPort_Log("[2dsplit] engine A's takes %u, us each: copies %lu, the wider screen's lists %lu, "
+                              "the maps %lu, their tiles %lu; map entries %u, tiles taken %u each",
+                              NitroPort_Render2DTakeCount[0],
+                              (unsigned long)(NitroPort_Render2DTakePart[0] / us / n),
+                              (unsigned long)(NitroPort_Render2DTakePart[1] / us / n),
+                              (unsigned long)(NitroPort_Render2DTakePart[2] / us / n),
+                              (unsigned long)(NitroPort_Render2DTakePart[3] / us / n),
+                              NitroPort_Render2DTakeCount[1] / n, NitroPort_Render2DTakeCount[2] / n);
+                memset(NitroPort_Render2DTakePart, 0, sizeof(NitroPort_Render2DTakePart));
+                memset(NitroPort_Render2DTakeCount, 0, sizeof(NitroPort_Render2DTakeCount));
+            }
+            {
                 extern unsigned NitroPort_Render2DBgsKept[2], NitroPort_Render2DBgsHashed[2];
 
                 NitroPort_Log("[2dsplit] the BGs' hash kept %u times, worked out %u (engine A); B %u, %u",

@@ -8326,6 +8326,23 @@ static u32 sMapDirtyA[0x80000 / 32 / 32], sMapDirtyB[0x20000 / 32 / 32];
 /* (NitroPort_Render2DFast) Each engine's takes that changed its shadow:
  * the maps' signature from it, not the bytes hashed again (TakeBytes) */
 static u32 sTakeGen[2];
+/* (engine A's take by part: NitroPort_Render2DTakeState's note) */
+uint64_t NitroPort_Render2DTakePart[4];
+unsigned NitroPort_Render2DTakeCount[3];
+
+/* (a block of the take the same in the shadow: whole aligned blocks word by
+ * word, inline; a memcmp call for each 32-byte block, a tile or a map's
+ * part, was most of the take's compares, 2026-12-29) */
+static inline int TakeSame(const u8 *a, const u8 *b, u32 n)
+{
+    if (n == 32u && !(((uintptr_t)a | (uintptr_t)b) & 3u)) {
+        const u32 *x = (const u32 *)(const void *)a, *y = (const u32 *)(const void *)b;
+
+        return ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]) | (x[4] ^ y[4]) | (x[5] ^ y[5]) |
+                (x[6] ^ y[6]) | (x[7] ^ y[7])) == 0;
+    }
+    return memcmp(a, b, n) == 0;
+}
 
 static int TakeRun(u8 *shadow, const u8 *vram, u32 at, u32 run)
 {
@@ -8336,7 +8353,7 @@ static int TakeRun(u8 *shadow, const u8 *vram, u32 at, u32 run)
     for (blk = at & ~31u; blk < end; blk += 32u) {
         u32 lo = blk < at ? at : blk, hi = blk + 32u > end ? end : blk + 32u;
 
-        if (memcmp(shadow + lo, vram + lo, hi - lo) != 0) {
+        if (!TakeSame(shadow + lo, vram + lo, hi - lo)) {
             u32 b = blk >> 5;
 
             memcpy(shadow + lo, vram + lo, hi - lo);
@@ -8389,6 +8406,18 @@ static u32 TakeMaps(int engine, const State2D *st)
     int n = 0, line, bg, i;
     u32 h = 2166136261u;
     Engine e;
+    /* (each BG's tiles as its last walk of its map found them, the take's
+     * order: taken again from the list while its map is the same, the same
+     * runs as the walk would take. A map's 1024-4096 entries walked each take
+     * for the same ~100 tiles were ~0.6 ms of engine A's ~1 ms take,
+     * 2026-12-29. chain: the BGs before all from their lists, so the tiles
+     * they took, which the walk leaves out, are the same) */
+    static struct {
+        int valid;
+        u32 base, size, chars, tileBytes, n;
+        u16 blk[1024];
+    } lists[2][16];
+    int ei = engine ? 1 : 0, chain = NitroPort_Render2DFast && !st->lines;
 
     memset(&e, 0, sizeof(e));
     memset(tileTaken, 0, sizeof(tileTaken));
@@ -8425,31 +8454,90 @@ static u32 TakeMaps(int engine, const State2D *st)
             if (i < n) {
                 continue;   /* (taken already) */
             }
+            int slot = -1;
+            u32 gen0 = sTakeGen[ei];
+
             if (n < 16) {
                 bases[n] = base;
                 sizes[n] = size;
                 chars[n] = charBase | (bgcnt & 0x80u) | (u32)kind;
+                slot = n;
                 n++;
             }
-            h = TakeBytes(shadow, vram, mask, base, size, h);
+            {
+                uint64_t m0 = engine == 0 ? ClockNow() : 0;
+
+                h = TakeBytes(shadow, vram, mask, base, size, h);
+                if (engine == 0) {
+                    NitroPort_Render2DTakePart[2] += ClockNow() - m0;
+                    NitroPort_Render2DTakeCount[1] += size / 2;
+                }
+            }
             /* the tiles it shows (a text BG's 16 or 256 colours; an affine
              * one's byte a tile, an extended one's 2 bytes: 256 colours) */
             wide16 = kind != BG_AFFINE;
             tileBytes = (kind == BG_TEXT && !(bgcnt & 0x80)) ? 32u : 64u;
             entries = wide16 ? size / 2 : size;
-            for (k = 0; k < entries; k++) {
-                u32 tile = wide16 ? (Rd16(shadow, (base + k * 2) & mask) & 0x3FFu) : shadow[(base + k) & mask];
-                u32 at = (charBase + tile * tileBytes) & mask, blk = at >> 5;
+            {
+                uint64_t t0 = engine == 0 ? ClockNow() : 0;
+                __typeof__(&lists[0][0]) list = slot >= 0 ? &lists[ei][slot] : NULL;
 
-                if (tileTaken[blk >> 5] & (1u << (blk & 31))) {
+                if (list != NULL && chain && sTakeGen[ei] == gen0 && list->valid && list->base == base &&
+                    list->size == size && list->chars == chars[slot] && list->tileBytes == tileBytes) {
+                    /* (its map the same: its tiles from the list) */
+                    for (k = 0; k < list->n; k++) {
+                        u32 blk = list->blk[k], at = blk << 5;
+
+                        tileTaken[blk >> 5] |= 1u << (blk & 31);
+                        if (tileBytes == 64) {
+                            u32 b2 = ((at + 32) & mask) >> 5;
+
+                            tileTaken[b2 >> 5] |= 1u << (b2 & 31);
+                        }
+                        h = TakeBytes(shadow, vram, mask, at, tileBytes, h);
+                    }
+                    if (engine == 0) {
+                        NitroPort_Render2DTakeCount[2] += list->n;
+                        NitroPort_Render2DTakePart[3] += ClockNow() - t0;
+                    }
                     continue;
                 }
-                tileTaken[blk >> 5] |= 1u << (blk & 31);
-                if (tileBytes == 64) {
-                    blk = ((at + 32) & mask) >> 5;
-                    tileTaken[blk >> 5] |= 1u << (blk & 31);
+                chain = 0;
+                if (list != NULL) {
+                    list->valid = NitroPort_Render2DFast && !st->lines;
+                    list->base = base;
+                    list->size = size;
+                    list->chars = chars[slot];
+                    list->tileBytes = tileBytes;
+                    list->n = 0;
                 }
-                h = TakeBytes(shadow, vram, mask, at, tileBytes, h);
+                for (k = 0; k < entries; k++) {
+                    u32 tile = wide16 ? (Rd16(shadow, (base + k * 2) & mask) & 0x3FFu) : shadow[(base + k) & mask];
+                    u32 at = (charBase + tile * tileBytes) & mask, blk = at >> 5;
+
+                    if (tileTaken[blk >> 5] & (1u << (blk & 31))) {
+                        continue;
+                    }
+                    tileTaken[blk >> 5] |= 1u << (blk & 31);
+                    if (list != NULL) {
+                        if (list->n < 1024) {
+                            list->blk[list->n++] = (u16)blk;
+                        } else {
+                            list->valid = 0;
+                        }
+                    }
+                    if (tileBytes == 64) {
+                        blk = ((at + 32) & mask) >> 5;
+                        tileTaken[blk >> 5] |= 1u << (blk & 31);
+                    }
+                    h = TakeBytes(shadow, vram, mask, at, tileBytes, h);
+                    if (engine == 0) {
+                        NitroPort_Render2DTakeCount[2]++;
+                    }
+                }
+                if (engine == 0) {
+                    NitroPort_Render2DTakePart[3] += ClockNow() - t0;
+                }
             }
         }
     }
@@ -8617,19 +8705,41 @@ static u32 RecAlphaHash(const u16 *over, const u8 *alpha, size_t n)
  * palettes or for VRAM display), the VRAM bank settings and POWCNT1. */
 static void RecTake(const State2D *st, uint64_t ticks);
 
+/* (engine A's take by part, clock ticks, for the [2dsplit] line: the
+ * registers', palettes' and OAM's copies; the wider screen's lists; the
+ * maps (TakeMaps' map runs); their tiles (its entries' walk and the tiles'
+ * runs). And the takes, map entries walked and tile runs taken) */
 void NitroPort_Render2DTakeState(int engine)
 {
     State2D *st = &sState[engine ? 1 : 0];
     uint64_t recStart = engine == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE) ? ClockNow() : 0;
+    uint64_t partAt = engine == 0 ? ClockNow() : 0, now;
 
-    memcpy(st->io, NitroPort_IoReg, sizeof(st->io));
-    memcpy(st->pltt, NitroPort_Pltt, sizeof(st->pltt));
-    memcpy(st->oam, NitroPort_Oam, sizeof(st->oam));
+    /* (only what an engine's picture reads: the registers up to 0x400
+     * (engine A's, VRAMCNT, POWCNT1) and engine B's block, its own half of
+     * the palettes and OAM. All 12 KB each take, both halves, was ~0.17 ms
+     * of engine A's take on an Old 3DS, its caches missed, 2026-12-29) */
+    {
+        u32 half = engine ? 0x400u : 0u;
+
+        memcpy(st->io, NitroPort_IoReg, 0x400);
+        if (engine) {
+            memcpy(st->io + 0x1000, NitroPort_IoReg + 0x1000, 0x400);
+        }
+        memcpy(st->pltt + half, NitroPort_Pltt + half, 0x400);
+        memcpy(st->oam + half, NitroPort_Oam + half, 0x400);
+    }
     st->lines = NitroPort_LineRegs.active;
     if (st->lines) {
         memcpy(st->lineRegs, NitroPort_LineRegs.regs[engine ? 1 : 0], sizeof(st->lineRegs));
     }
     memcpy(st->circles, sCircles[engine ? 1 : 0], sizeof(st->circles));
+    if (engine == 0) {
+        now = ClockNow();
+        NitroPort_Render2DTakePart[0] += now - partAt;
+        partAt = now;
+        NitroPort_Render2DTakeCount[0]++;
+    }
     if (sRecPlaySt != NULL && engine == 0) {
         /* (a recording played, NitroPort_Render2DRecPlay: its lists) */
         memcpy(st->wins, sRecPlaySt->wins, sizeof(st->wins));
@@ -8648,6 +8758,11 @@ void NitroPort_Render2DTakeState(int engine)
         }
         st->nsplits = NitroPort_WideSplits(engine ? 1 : 0, st->splits);
         st->nparts = NitroPort_WideParts(engine ? 1 : 0, st->parts);
+    }
+    if (engine == 0) {
+        now = ClockNow();
+        NitroPort_Render2DTakePart[1] += now - partAt;
+        partAt = now;
     }
     st->mapHash = TakeMaps(engine ? 1 : 0, st);
     if (engine == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE)) {
