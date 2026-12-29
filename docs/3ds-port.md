@@ -2977,3 +2977,12 @@ replays, the game's side's GX 547 K -> 380 K instructions a field scene). Five a
 game's thread 8.32 -> 8.01 ms a field frame, but the geometry thread behind more often (scenes left out 210 ->
 249 a walk) and the stutters 3.65 -> 4.0 a second: core 1's geometry sets the field's pace, as with the second
 stage on core 1. `scripted_run.sh` now waits for a game whose walk is done to close before a run.
+
+**The texture pass's look-ups (2026-12-29).** A `[gpuprep]` line now counts a scene's texture hashes, their
+time and bytes: a field scene hashes ~34 textures, ~47 KB of texels and ~1 KB of palettes (no 4x4 ones on the
+walk), ~1.1 ms of the pass's ~1.6, near what reading those cold bytes costs (a read-ahead, PLD a line, made the
+pass 18-26% slower in a same-session A/B: taken back). Each batch's texture was found by searching the 256 cache
+entries (~100 bytes each, ~25 KB: past the data cache) for each of ~70 batches; a small index by texture and
+palette goes first now, checked against the entry's own fields (a stale slot is only a search): the pass ~1,590
+-> ~1,320 us a field scene. Textures stay hashed every scene (exact: the user's choice; checking unchanged ones
+less often would have saved ~0.7 ms, a change up to ~130 ms late).

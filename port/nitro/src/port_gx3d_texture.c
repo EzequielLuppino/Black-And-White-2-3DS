@@ -610,6 +610,9 @@ static uint32_t mix_palette(uint32_t hash, const NitroGx3dTexBanks *banks, uint3
     return hash;
 }
 
+/* (the hashes' palette bytes, 4x4 descriptors' bytes and 4x4 textures:
+ * port_gx3d_pica.c's [gpuprep] line) */
+uint32_t NitroPort_Gx3dTexHashBytes[4];
 uint32_t NitroPort_Gx3dTextureHash(const NitroGx3dTexBanks *banks, uint32_t param, uint32_t palette_base)
 {
     static const unsigned bitsPerTexel[8] = { 0, 8, 2, 4, 8, 2, 8, 16 };
@@ -655,8 +658,12 @@ uint32_t NitroPort_Gx3dTextureHash(const NitroGx3dTexBanks *banks, uint32_t para
             }
         }
         hash = mix_palette(hash, banks, palette_base * 16u, lastColor * 2u);
+        NitroPort_Gx3dTexHashBytes[1] += lastColor * 2u;
+        NitroPort_Gx3dTexHashBytes[2] += blocks * 2u;
+        NitroPort_Gx3dTexHashBytes[3]++;
     } else {
         hash = mix_palette(hash, banks, paletteAddr, paletteColors[fmt] * 2u);
+        NitroPort_Gx3dTexHashBytes[1] += paletteColors[fmt] * 2u;
     }
     return hash;
 }

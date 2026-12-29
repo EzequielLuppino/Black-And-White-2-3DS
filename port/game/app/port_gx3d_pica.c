@@ -101,6 +101,8 @@ static u64 sPrepDepthPart[4], sRowsTicks;
  * scene's marks between them) */
 static u64 sPrepSetupPart[4], sSetupMark[3];
 static unsigned sPrepSetupN;
+static u32 sTexHashN,sTexHashBytes,sTexHashAgain,sTexHashSeenN;   /* (get_texture's hashes, the [gpuprep] line) */
+static u64 sTexHashTicks;
 static u64 sPrepBatchTicks;   /* (the first eye's batches and edges: sPrT2 to sPrT3) */
 static unsigned sPrepBatchN;
 extern uint32_t NitroPort_PicaGpvStats[4];   /* (the GPU path's vertices' chunks: gpu_path_prepare) */
@@ -3257,6 +3259,22 @@ static void gpu_time_note(int kind)
                 sDrawsAll=sRawDraws=0;sRawRefused[0]=sRawRefused[1]=0;
                 memset(sRawDirtyBit,0,sizeof(sRawDirtyBit));
             }
+            {
+                extern uint32_t NitroPort_Gx3dTexHashBytes[4];
+                if(sPrepSetupN)NitroPort_Log("[gpuprep] the textures a scene: %lu hashed in %lu us, %lu KB of texels, %lu KB "
+                                             "of palettes, %lu KB of 4x4 descriptors (%lu 4x4 textures), %lu of them "
+                                             "texels hashed already with another palette",
+                                             (unsigned long)(sTexHashN/sPrepSetupN),
+                                             (unsigned long)(sTexHashTicks/sPrepSetupN/(SYSCLOCK_ARM11/1000000)),
+                                             (unsigned long)(sTexHashBytes/sPrepSetupN/1024u),
+                                             (unsigned long)(NitroPort_Gx3dTexHashBytes[1]/sPrepSetupN/1024u),
+                                             (unsigned long)(NitroPort_Gx3dTexHashBytes[2]/sPrepSetupN/1024u),
+                                             (unsigned long)(NitroPort_Gx3dTexHashBytes[3]/sPrepSetupN),
+                                             (unsigned long)(sTexHashAgain/sPrepSetupN));
+                memset(NitroPort_Gx3dTexHashBytes,0,sizeof(NitroPort_Gx3dTexHashBytes));
+            }
+            sTexHashN=sTexHashBytes=sTexHashAgain=0;
+            sTexHashTicks=0;
             if(sPrepSetupN)NitroPort_Log("[gpuprep] the setup's us a scene (%u): before the textures %lu, the textures %lu, "
                                          "the frame's begin %lu, its building to the flush %lu; the batches and edges %lu",
                                          sPrepSetupN,
@@ -4571,6 +4589,13 @@ static int convert_texture(TexEntry *e,unsigned width,unsigned height)
  * read here, on the 3D thread, not at SWAP: the game updates textures in
  * V-blank, as on the DS, so this is close enough. NULL if there's no
  * memory for it. sBoundCut is set for it. */
+#define TEX_INDEX_SLOTS 512u
+static TexEntry *sTexIndex[TEX_INDEX_SLOTS];
+static inline unsigned tex_index_slot(uint32_t param,uint32_t palette)
+{
+    uint32_t h=(param*0x9E3779B1u)^(palette*0x85EBCA77u);
+    return (h>>16)&(TEX_INDEX_SLOTS-1u);
+}
 static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
 {
     if(sTexVram<0){
@@ -4597,10 +4622,21 @@ static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
         C3D_Tex *captured=capture_texture(param,palette,width,height);
         if(captured)return captured;
     }
-    for(i=0;i<TEX_CACHE_ENTRIES;i++){
-        TexEntry *c=&sTextures[i];
-        if(c->used && c->param==param && c->palette==palette){e=c;break;}
-        if(!c->used && !free_slot)free_slot=c;
+    {
+        /* (the entry through a small index first, checked against its own
+         * fields, so a stale one only means a search: the 256 entries,
+         * ~25 KB, searched for each batch's texture missed the data cache
+         * for most of a field scene's ~1.6 ms texture pass, 2026-12-29) */
+        TexEntry *x=sTexIndex[tex_index_slot(param,palette)];
+        if(x && x->used && x->param==param && x->palette==palette)e=x;
+    }
+    if(!e){
+        for(i=0;i<TEX_CACHE_ENTRIES;i++){
+            TexEntry *c=&sTextures[i];
+            if(c->used && c->param==param && c->palette==palette){e=c;break;}
+            if(!c->used && !free_slot)free_slot=c;
+        }
+        if(e)sTexIndex[tex_index_slot(param,palette)]=e;
     }
     if(e && e->checkedFrame==sFrame){
         e->lastFrame=sFrame;
@@ -4608,7 +4644,26 @@ static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
         sBoundHoles=e->holes;
         return &e->tex;
     }
-    hash=NitroPort_Gx3dTextureHash(&sBanks,param,palette);
+    {
+        u64 h0=svcGetSystemTick();
+        hash=NitroPort_Gx3dTextureHash(&sBanks,param,palette);
+        sTexHashTicks+=svcGetSystemTick()-h0;
+    }
+    {
+        /* (the [gpuprep] line's: textures hashed a scene, their texels'
+         * bytes, and those whose texels were hashed already this scene
+         * with another palette) */
+        static const unsigned bpt[8]={0,8,2,4,8,2,8,16};
+        static uint32_t seen[64],seenFrame;
+        unsigned k,n=sTexHashSeenN;
+        if(seenFrame!=sFrame){seenFrame=sFrame;n=0;}
+        sTexHashN++;
+        sTexHashBytes+=width*height*bpt[NitroPort_Gx3dTexFormat(param)]/8u;
+        for(k=0;k<n && seen[k]!=param;k++){}
+        if(k<n)sTexHashAgain++;
+        else if(n<64u)seen[n++]=param;
+        sTexHashSeenN=n;
+    }
     /* (PORT_GPU_AB: the texture's hash each 120 frames of it, and every
      * time it changes — whether the game's VRAM texture changed and the
      * cache noticed, without re-converting it) */
@@ -4708,6 +4763,7 @@ static C3D_Tex *get_texture(uint32_t param,uint32_t palette)
         e->palette=palette;
         e->bytes=bytes*scale*scale;
         sTextureBytes+=e->bytes;
+        sTexIndex[tex_index_slot(param,palette)]=e;
     }
     if(e->vram && !tex_vram_room(e->bytes)){
         /* (made again, and no room left in the staging area this frame:
