@@ -2840,3 +2840,21 @@ Walking in the field, with the draw groups' cache: the 3D's drawing thread 25.9%
 
 **START+SELECT held a second closes the game** (debug builds; not with L, R, ZL or ZR held): the same close as
 the HOME menu's (`sGameTerminated`), for testing.
+
+**Frame times, and a lean debug build (2026-12-29).** A frame rate averages away the stutters: a walk the
+user felt as worse showed more 3D pictures a second. `[frametime]` (every 60 frames, debug builds): the new
+3D pictures by V-blanks apart (0-11, 12+) and the game's frames by 4 ms steps; `port/tools/stutter.py log.txt`
+gives a walk's field: the median, 95% and 99% of each and the stutters, 3D pictures 4+ V-blanks (67 ms+) apart
+(the field's even pace is 2). It matched the user each time (the second stage on core 1: 7.4 stutters a
+second against 4.9; the groups' cache off: 6.2 against 4.6).
+
+`PORT_LEAN=1` (debug builds): the per-frame diagnostics off (the debug harness, whose cmd.txt read every
+240 frames on the game's thread froze a frame, the stall watch, the top screen's darkness check each frame,
+the [slow] and [gfgap] lines, the 2D renderer's step timers), the once-a-second lines kept. Every Old 3DS
+number comes from a debug build (only it reads `PORT_O3DS`). The same session and route: lean 4.2 stutters a
+second (21.5% of the 3D pictures), the game 49.1 fps, 19.6 new 3D pictures a second; without it 6.0 (38.2%),
+46.5 fps, 15.6. The console's env.txt for Old 3DS tests has it now.
+
+Engine A's 2D in the field (`render2d_rec` on a console recording, `PORT_2D_RECORD=LR`, L+R): its state taken
+0.78 ms and checked 0.80 ms every other frame, nothing drawn; the profile's 13% for the 2D step was mostly
+the debug build's own (the darkness check) and the 3D's thread among it.

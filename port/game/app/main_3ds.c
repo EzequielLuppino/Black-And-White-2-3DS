@@ -106,6 +106,11 @@ static u64 sGpuIdleTicks;   /* (the GPU thread waiting to be woken: the [mid] li
 static volatile u64 sGpuBusyAcc, sGpuBusyStart;
 /* (new 3D pictures by the V-blanks since the one before: 0-4, 5 or more) */
 static volatile unsigned sCadence[6] __attribute__((unused));
+/* (the same by V-blanks 0-11, 12 or more, and the game's frames by their
+ * time in 4 ms steps, 0-4 .. 96-100, 100 or more: the [frametime] line,
+ * for the stutters a frame rate averages away) */
+static volatile unsigned sCadenceFine[13] __attribute__((unused));
+static unsigned sGameFrameHist[26] __attribute__((unused));
 /* (GpuBusyNow at the frame hook's start, for the [slow] lines) */
 static u64 sGpuBusyAtHook __attribute__((unused));
 
@@ -705,6 +710,27 @@ static uint16_t DsButtons(u32 held)
  * Debug_OverrideInput, GxRecordFrame, Debug_Shutdown. A bisection: the
  * debug build's process stayed behind after closing, the release's didn't,
  * 2026-12-28) */
+/* PORT_LEAN=1 (debug builds): as near a player's build as a debug build
+ * gets, for measuring one: the per-frame diagnostics off (the debug
+ * harness and its cmd.txt read every 240 frames on the game's thread, the
+ * stall watch, the darkness check of the top screen each frame, the [slow]
+ * and [gfgap] lines of each long frame, the 2D renderer's step timers),
+ * the once-a-second lines kept ([perf], [frametime], [cadence], [groups]).
+ * The Old 3DS's numbers all come from debug builds (only they read
+ * PORT_O3DS); with those on, the game's thread did work a player's never
+ * does (2026-12-29). */
+static int Lean(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = getenv("PORT_LEAN");
+
+        on = v != NULL && atoi(v) != 0;
+    }
+    return on;
+}
+
 static int DbgHarness(void)
 {
     static int on = -1;
@@ -712,7 +738,7 @@ static int DbgHarness(void)
     if (on < 0) {
         const char *v = getenv("PORT_DBG_HARNESS");
 
-        on = v == NULL || atoi(v) != 0;
+        on = v != NULL ? atoi(v) != 0 : !Lean();
     }
     return on;
 }
@@ -1646,7 +1672,7 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         }
         if (sPerfPrevStart != 0 && ++sSlowFrames > (unsigned)sSlowFrom &&
             (t0 - sPerfPrevStart > SYSCLOCK_ARM11 / 57 ||   /* (17.5 ms: a V-blank missed) */ (sSlowFrames >= 2150 && sSlowFrames < 2210)) &&
-            sSlowLogged < 4000) {
+            sSlowLogged < 4000 && !Lean()) {
             sSlowLogged++;
             {
                 char pl[300];
@@ -1777,6 +1803,7 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
             sPerfLate++;
         }
         sPerfHist[pms < 8 ? 0 : pms < 16 ? 1 : pms < 24 ? 2 : pms < 33 ? 3 : 4]++;
+        sGameFrameHist[pms >= 100 ? 25 : pms / 4]++;
         if (sPerfEnd != 0) {
             u64 game = t0 - sPerfEnd;
 
@@ -1969,6 +1996,25 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
             }
             NitroPort_Log("[cadence] new 3D pictures, V-blanks after the one before: 0: %u, 1: %u, 2: %u, 3: %u, "
                           "4: %u, 5+: %u", c[0], c[1], c[2], c[3], c[4], c[5]);
+        }
+        {
+            /* (the frame times themselves: the 3D's pictures by V-blanks
+             * apart, and the game's frames by 4 ms steps) */
+            char line[400];
+            size_t at = 0;
+            int k;
+
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "3D pictures by V-blanks apart 0-12+:");
+            for (k = 0; k < 13; k++) {
+                at += (size_t)snprintf(line + at, sizeof(line) - at, " %u",
+                                       __atomic_exchange_n(&sCadenceFine[k], 0u, __ATOMIC_ACQ_REL));
+            }
+            at += (size_t)snprintf(line + at, sizeof(line) - at, "; game frames by 4 ms 0-100+:");
+            for (k = 0; k < 26; k++) {
+                at += (size_t)snprintf(line + at, sizeof(line) - at, " %u", sGameFrameHist[k]);
+                sGameFrameHist[k] = 0;
+            }
+            NitroPort_Log("[frametime] %s", line);
         }
         /* (whole microseconds: doubles here came out garbled) */
         NitroPort_Log("[2dsplit] us a frame: A checks %lu draws %lu, B checks %lu draws %lu",
@@ -3907,7 +3953,7 @@ static void DisplayFrame(u64 perfT0)
             static unsigned long sFrameCount;
             int i, dark = 0;
 
-            for (i = 0; i < SCREEN_W * SCREEN_H; i += 7) {
+            for (i = Lean() ? SCREEN_W * SCREEN_H : 0; i < SCREEN_W * SCREEN_H; i += 7) {
                 uint16_t c = sUnder[0][i];
 
                 dark += ((c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31)) < 6;
@@ -4644,9 +4690,12 @@ static void GameFramePace(void)
             if (gap >= 6) {
                 loads += gap - 1;   /* (a tenth of a second or more: a load's) */
             }
-            NitroPort_Log("[gfgap] %lu: %lu V-blanks (%lu waits of the game's); the game's last frame %lu us of work",
-                          (unsigned long)gf, (unsigned long)gap, (unsigned long)waits,
-                          (unsigned long)(sGameWork / (SYSCLOCK_ARM11 / 1000000)));
+            if (!Lean()) {
+                NitroPort_Log("[gfgap] %lu: %lu V-blanks (%lu waits of the game's); the game's last frame %lu us "
+                              "of work",
+                              (unsigned long)gf, (unsigned long)gap, (unsigned long)waits,
+                              (unsigned long)(sGameWork / (SYSCLOCK_ARM11 / 1000000)));
+            }
         } else if (gap == 0) {
             quick++;
         }
@@ -7260,6 +7309,7 @@ static void GpuThreadMain(void *arg)
                     u32 d = vb - lastVb;
 
                     __atomic_fetch_add(&sCadence[d > 5 ? 5 : d], 1u, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&sCadenceFine[d > 12 ? 12 : d], 1u, __ATOMIC_RELAXED);
                 }
                 lastVb = vb;
             }
@@ -8023,12 +8073,16 @@ int main(int argc, char **argv)
     svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
     StartPrefetch(priority);
 #if PORT_DEBUG
-    StartStallWatch();
+    if (Lean()) {
+        NitroPort_Log("[debug] lean (PORT_LEAN=1): the per-frame diagnostics off");
+    } else {
+        StartStallWatch();
+    }
     StopAt(4);
     {
         extern int NitroPort_Render2DStageOn;
 
-        NitroPort_Render2DStageOn = 1;
+        NitroPort_Render2DStageOn = !Lean();
     }
 #endif
     /* (core 1's share asked for before the geometry's threads, not when
