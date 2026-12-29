@@ -449,6 +449,13 @@ static int sSecOn = -1;   /* -1 until the switch is read, then 0, 1 or 2 */
 /* (skip_hidden_worth, below) The list being drawn's place in its scene,
  * and the scenes so far. */
 static unsigned sListOrdinal, sListScenes;
+static void group_scene_end(void);   /* (the groups' cache, at each SWAP_BUFFERS) */
+#ifdef GX3D_LISTCENSUS
+static void lc_scene(void);   /* (the replay's list census, by skip_hidden_vertices) */
+#define LC_SCENE() lc_scene()
+#else
+#define LC_SCENE() ((void)0)
+#endif
 static void sec_push_slow(int section);
 static void sec_pop_slow(void);
 /* (called around every command: one test when the profiling is off) */
@@ -3339,7 +3346,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
              * its polygons; the geometry thread goes on with the next) */
             stageb_queue_swap(p[0],0);
             sSwapByStageB=1;
-            sListOrdinal=0;sListScenes++;
+            sListOrdinal=0;sListScenes++;LC_SCENE();group_scene_end();
             interp_swap();
             if(++sDiag.scenes>=120)diag_log();
             sec_scene_log();
@@ -3347,7 +3354,7 @@ static inline __attribute__((always_inline)) void execute(unsigned op,const uint
         }
         stageb_drain();   /* (the scene whole before it's finished) */
         ts=NitroPortPlatform_Ticks();
-        sListOrdinal=0;sListScenes++;   /* (skip_hidden_worth: the next scene's lists) */
+        sListOrdinal=0;sListScenes++;LC_SCENE();group_scene_end();   /* (skip_hidden_worth: the next scene's lists) */
         int next=-1;
         uint32_t serial=0;
         NitroGx3dScene *scene=&sScenes[sBuilding];
@@ -3554,6 +3561,64 @@ static void enqueue(unsigned op,const uint32_t *p,unsigned n,uint32_t flags)
  * their parameters) as the game sent them; the next word is its length. */
 #define OP_PACKETS 0xF1u
 #define RING_PACKETS_MAX 8192u
+/* ------------------------------------------------ the draw groups' cache
+ * Each block of packets the game hands the thread is hashed as it's queued
+ * (on the game's thread), into a small table by its place in the ring; the
+ * thread keeps, for each draw group (the vertices after a BEGIN_VTXS) of a
+ * block it has seen, the group's bounding box, where it ends and what it
+ * leaves (group_find, work_packets). A group seen before is then tested
+ * by its box's corners alone, every scene, and when it's hidden passed
+ * over without reading a word of it; when it isn't, drawn without the
+ * look. Before it, a list was looked at (its commands read twice) only
+ * when the one in its place had been hidden the scene before, or once in
+ * 16 scenes (skip_hidden_worth): in a walk through the field most hidden
+ * lists were drawn, and the look cost what it saved. The replay's field
+ * recordings: 92-93% of a scene's groups the same as the scene before's,
+ * 69% of a town's vertices in hidden groups (2026-12-28). The same scenes,
+ * bit for bit (the same test, from the same box). NitroPort_Gx3dGroupCache
+ * = 0: as before. */
+int NitroPort_Gx3dGroupCache=1;
+/* (whether the game's thread hashes the blocks now, group_scene_end: off
+ * while the groups' cache skips nothing, as in a battle, whose models are
+ * all in view: there the hashing was 12% more of the game's thread's work
+ * and the geometry thread gained nothing) */
+static volatile int sGroupsActive=1;
+#define PH_SLOTS 4096u
+typedef struct PacketHash {
+    volatile uint32_t pos;   /* (the block's place in the ring, ~0 while it's written) */
+    volatile uint32_t h1,h2;
+} PacketHash;
+static PacketHash sPacketHash[PH_SLOTS];
+static inline uint32_t packet_hash_slot(uint32_t pos)
+{
+    return (pos>>2)&(PH_SLOTS-1u);
+}
+/* (the game's thread) The block about to be at pos, copied to out as it's
+ * hashed (one pass over it). Two lanes of 32 bits: a group taken for
+ * another's would draw the wrong thing. */
+static void packet_hash_copy(uint32_t pos,const uint32_t *words,uint32_t count,uint32_t *out)
+{
+    PacketHash *e=&sPacketHash[packet_hash_slot(pos)];
+    uint32_t h1=2166136261u^count,h2=0x9E3779B9u+count,i;
+    for(i=0;i<count;i++){
+        uint32_t w=words[i];
+        out[i]=w;
+        h1=(h1^w)*16777619u;
+        h2=(h2+w)*0x9E3779B1u;
+    }
+    __atomic_store_n(&e->pos,~0u,__ATOMIC_RELEASE);
+    e->h1=h1;e->h2=h2;
+    __atomic_store_n(&e->pos,pos,__ATOMIC_RELEASE);
+}
+/* (the thread) The hash of the block at r, if it's still in the table. */
+static inline int packet_hash_of(uint32_t r,uint32_t *h1,uint32_t *h2)
+{
+    const PacketHash *e=&sPacketHash[packet_hash_slot(r)];
+    if(__atomic_load_n(&e->pos,__ATOMIC_ACQUIRE)!=r)return 0;
+    *h1=e->h1;*h2=e->h2;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&e->pos,__ATOMIC_ACQUIRE)==r;
+}
 static void enqueue_packets(const uint32_t *words,uint32_t count,uint32_t flags)
 {
     uint32_t need=2u+count, pos=sWriteLocal&RING_MASK;
@@ -3567,7 +3632,8 @@ static void enqueue_packets(const uint32_t *words,uint32_t count,uint32_t flags)
     if(sHashScenes)hash_words(words,count);
     sRing[pos]=OP_PACKETS|flags;
     sRing[pos+1]=count;
-    memcpy(&sRing[pos+2],words,count*sizeof(*words));
+    if(NitroPort_Gx3dGroupCache && __atomic_load_n(&sGroupsActive,__ATOMIC_RELAXED) && !(flags&RING_SKIP))packet_hash_copy(sWriteLocal,words,count,&sRing[pos+2]);
+    else memcpy(&sRing[pos+2],words,count*sizeof(*words));
     sWriteLocal+=need;
     if(sWriteLocal-sWritePublished>=RING_PUBLISH_WORDS)publish();
 }
@@ -3969,18 +4035,77 @@ static inline int scan_op(VertexScan *v,unsigned op,const uint32_t *p)
     default:return -1;
     }
 }
+#ifdef GX3D_LISTCENSUS
+/* (the replay's list census, gx3d_replay.c; never in the 3DS program) Each
+ * draw group skip_hidden_vertices looks at: its vertices, hidden or not,
+ * and a hash of its commands, against the scene before's: what a cache of
+ * the groups' boxes and decoded commands would save */
+#define LC_SET 16384u
+#define HIDDEN_LISTS_LC 4096u
+static uint32_t sLcSet[2][LC_SET];          /* (each scene's group hashes, open addressing; 0 = empty) */
+static uint32_t sLcAt[2][HIDDEN_LISTS_LC];  /* (by the group's place in the scene) */
+static int sLcCur;
+static int sLcFound;
+static uint32_t sLcHash, sLcN;
+unsigned long NitroPort_LcScenes, NitroPort_LcGroups, NitroPort_LcLooked, NitroPort_LcHidden, NitroPort_LcVertsHidden,
+    NitroPort_LcVertsShown, NitroPort_LcSameAnywhere, NitroPort_LcSameVertsAnywhere, NitroPort_LcSamePlace,
+    NitroPort_LcNotFound, NitroPort_LcScanWords;
+static void lc_scene(void)
+{
+    sLcCur^=1;
+    memset(sLcSet[sLcCur],0,sizeof(sLcSet[0]));
+    memset(sLcAt[sLcCur],0,sizeof(sLcAt[0]));
+    NitroPort_LcScenes++;
+}
+static void lc_group(unsigned ordinal,int hidden)
+{
+    uint32_t h=sLcHash|1u,k;
+    const uint32_t *prev=sLcSet[sLcCur^1];
+    NitroPort_LcLooked++;
+    if(hidden){NitroPort_LcHidden++;NitroPort_LcVertsHidden+=sLcN;}
+    else NitroPort_LcVertsShown+=sLcN;
+    for(k=h&(LC_SET-1u);prev[k];k=(k+1u)&(LC_SET-1u)){
+        if(prev[k]==h){NitroPort_LcSameAnywhere++;NitroPort_LcSameVertsAnywhere+=sLcN;break;}
+    }
+    if(ordinal<HIDDEN_LISTS_LC && sLcAt[sLcCur^1][ordinal]==h)NitroPort_LcSamePlace++;
+    for(k=h&(LC_SET-1u);sLcSet[sLcCur][k] && sLcSet[sLcCur][k]!=h;k=(k+1u)&(LC_SET-1u)){}
+    sLcSet[sLcCur][k]=h;
+    if(ordinal<HIDDEN_LISTS_LC)sLcAt[sLcCur][ordinal]=h;
+}
+#define LC_HASH(x) (sLcHash=(sLcHash^(uint32_t)(x))*16777619u)
+#else
+#define LC_HASH(x) ((void)0)
+#endif
+static int skip_hidden_vertices_look(StreamCursor *sc);
 static int skip_hidden_vertices(StreamCursor *sc)
+{
+#ifdef GX3D_LISTCENSUS
+    int r;
+    sLcFound=0;sLcHash=2166136261u;sLcN=0;
+    r=skip_hidden_vertices_look(sc);
+    if(sLcFound)lc_group(sListOrdinal,r);
+    else NitroPort_LcNotFound++;
+    return r;
+#else
+    return skip_hidden_vertices_look(sc);
+#endif
+}
+/* (skip_hidden_vertices' first half) The vertices' bounding box after a
+ * BEGIN_VTXS at *sc, where they end (*endp, the command that ends them not
+ * taken) and what they leave (*vp): 1 if there are some; else 0, with
+ * *definite 1 if that's for good (another command among them, or none),
+ * 0 if the rest isn't written yet. *crossed: 1 if it read past the block
+ * of packets it started in (what it found then isn't the block's alone).
+ * Reads the commands only. */
+static int hidden_scan(const StreamCursor *sc,VertexScan *vp,StreamCursor *endp,int *definite,int *crossed)
 {
     StreamCursor scan=*sc,end;
     VertexScan v;
-    unsigned op,n,polys,k,j,outside=0x3fu,behind=0,front=0;
-    unsigned mode=(s.texparam>>30)&3u;
+    unsigned op;
     const uint32_t *p;
-    int32_t *xyz=v.xyz,*lo=v.lo,*hi=v.hi;
 
-    /* Texture coordinates from normals or vertices: done as usual. */
-    if(mode>=2u)return 0;
-    /* The vertices' bounding box, where they end, and what they leave. */
+    *definite=1;
+    *crossed=0;
     memset(&v,0,sizeof(v));
     v.xyz[0]=s.coord[0];v.xyz[1]=s.coord[1];v.xyz[2]=s.coord[2];
     for(;;){
@@ -4003,69 +4128,102 @@ static int skip_hidden_vertices(StreamCursor *sc)
                 goto found;
             }
             if(r<0)return 0;
+#ifdef GX3D_LISTCENSUS
+            {unsigned q;LC_HASH(op);for(q=0;q<sParamCount[op];q++)LC_HASH(w[i+q]);NitroPort_LcScanWords+=1u+sParamCount[op];}
+#endif
             word>>=8;
             i+=sParamCount[op];
         }
         scan.c.i=i;scan.c.word=word;
         /* On into the next entry (or a command of its own). */
         end=scan;
-        if(!stream_next(&scan,&op,&p))return 0;   /* the rest isn't known yet */
+        *crossed=1;
+        if(!stream_next(&scan,&op,&p)){*definite=0;return 0;}   /* the rest isn't known yet */
         r=scan_op(&v,op,p);
         if(r>0)goto found;
         if(r<0)return 0;
+#ifdef GX3D_LISTCENSUS
+        {unsigned q;LC_HASH(op);for(q=0;q<sParamCount[op];q++)LC_HASH(p[q]);}
+#endif
     }
 found:
-    n=v.n;
-    if(!n)return 0;
+#ifdef GX3D_LISTCENSUS
+    sLcFound=1;sLcN=v.n;
+#endif
+    if(!v.n)return 0;
+    *vp=v;
+    *endp=end;
+    return 1;
+}
+/* (skip_hidden_vertices' second half) The box of *vp through the clip
+ * matrix: if it's all outside one clip plane, what the vertices leave
+ * behind is done instead of them, *sc moved to *endp, and 1 returned. */
+static int hidden_test(const VertexScan *vp,StreamCursor *sc,const StreamCursor *endp)
+{
+    unsigned n=vp->n,polys,k,j,outside=0;
+    unsigned mode=(s.texparam>>30)&3u;
+    const int32_t *xyz=vp->xyz,*lo=vp->lo,*hi=vp->hi;
+    const VertexScan *v=vp;
+    int behind;
+
     /* Each corner through the clip matrix, before the >> 12 (S): with
      * a = S >> 12, S_v + S_w < 0 makes v + w < 0, and S_v - S_w >= 4096
      * makes v > w: outside that plane (outcode). */
     ensure_clip(&s);
     {
         /* The corner at lo, and what each edge of the box adds (exact,
-         * in 64 bits): eight corners for the cost of four transforms. */
-        int64_t base[4],edge[3][4];
+         * in 64 bits). Each test is of a linear function of the corner
+         * (a component, or one plus or minus w), so over the eight corners
+         * its largest value is lo's with each edge's part that adds, and its
+         * smallest lo's with each that takes away: the same answers as the
+         * eight corners one by one, for a sixth of the work (every group is
+         * tested every scene with the groups' cache: 1,500 instructions a
+         * group that way, 2026-12-28). */
+        int64_t base[4],edge[3][4],mx[4],mn[4];
         for(j=0;j<4;j++){
             base[j]=(int64_t)lo[0]*s.xf.a[j]+(int64_t)lo[1]*s.xf.a[4+j]+
                     (int64_t)lo[2]*s.xf.a[8+j]+s.xfTrans[j];
-            for(k=0;k<3;k++)edge[k][j]=((int64_t)hi[k]-lo[k])*s.xf.a[k*4+j];
-        }
-        for(k=0;k<8;k++){
-            int64_t c[4];
-            for(j=0;j<4;j++){
-                c[j]=base[j]+((k&1)?edge[0][j]:0)+((k&2)?edge[1][j]:0)+((k&4)?edge[2][j]:0);
-                /* Far from saturation() for every point of the box. */
-                if(c[j]>=((int64_t)1<<42)||c[j]<=-((int64_t)1<<42))return 0;
+            mx[j]=mn[j]=base[j];
+            for(k=0;k<3;k++){
+                int64_t e=((int64_t)hi[k]-lo[k])*s.xf.a[k*4+j];
+                edge[k][j]=e;
+                if(e>0)mx[j]+=e;else mn[j]+=e;
             }
-            if(sShadowCapture){
-                /* (the sun shadows keep what's beside the view up to their
-                 * reach, keep_for_shadow: past it, with a margin for the
-                 * rounding) */
-                const int64_t margin=(int64_t)4096*8;
-                if(!(c[0]+SHADOW_GUARD*c[3]<-margin))outside&=~1u;
-                if(!(c[0]-SHADOW_GUARD*c[3]>=margin))outside&=~2u;
-                if(!(c[1]+SHADOW_GUARD*c[3]<-margin))outside&=~4u;
-                if(!(c[1]-SHADOW_GUARD*c[3]>=margin))outside&=~8u;
-            }else{
-                if(!(c[0]+c[3]<0))outside&=~1u;
-                if(!(c[0]-c[3]>=4096))outside&=~2u;
-                if(!(c[1]+c[3]<0))outside&=~4u;
-                if(!(c[1]-c[3]>=4096))outside&=~8u;
-            }
-            if(!(c[2]+c[3]<0))outside&=~16u;
-            if(!(c[2]-c[3]>=4096))outside&=~32u;
-            /* w <= 0 (behind the camera; a [gx3d] count): all or none. */
-            if(c[3]<4096)behind++;else front++;
-            if(!outside)return 0;
+            /* Far from saturation() for every point of the box. */
+            if(mx[j]>=((int64_t)1<<42)||mn[j]<=-((int64_t)1<<42))return 0;
         }
+#define PLANE_MAX(a,ka,b,kb) ({int64_t m_=(a)*(int64_t)(ka)+(b)*(int64_t)(kb);unsigned q_;          \
+            for(q_=0;q_<3;q_++){int64_t e_=edge[q_][ja]*(int64_t)(ka)+edge[q_][jb]*(int64_t)(kb);   \
+                if(e_>0)m_+=e_;} m_;})
+        {
+            /* (the planes as v + g w and v - g w: g = 1, or the sun
+             * shadows' reach, keep_for_shadow, with a margin for the
+             * rounding) */
+            const int64_t g=sShadowCapture?SHADOW_GUARD:1;
+            const int64_t marginLo=sShadowCapture?-(int64_t)4096*8:0;
+            const int64_t marginHi=sShadowCapture?(int64_t)4096*8:4096;
+            unsigned ja,jb;
+            /* all corners v + g w < marginLo: max(v + g w) < marginLo;
+             * all corners v - g w >= marginHi: min(v - g w) = -max(g w - v) >= marginHi */
+            ja=0;jb=3;if(PLANE_MAX(base[0],1,base[3],g)<marginLo)outside|=1u;
+            if(-PLANE_MAX(base[0],-1,base[3],g)>=marginHi)outside|=2u;
+            ja=1;jb=3;if(PLANE_MAX(base[1],1,base[3],g)<marginLo)outside|=4u;
+            if(-PLANE_MAX(base[1],-1,base[3],g)>=marginHi)outside|=8u;
+            ja=2;jb=3;if(PLANE_MAX(base[2],1,base[3],1)<0)outside|=16u;
+            if(-PLANE_MAX(base[2],-1,base[3],1)>=4096)outside|=32u;
+        }
+#undef PLANE_MAX
+        if(!outside)return 0;
+        /* w <= 0 (behind the camera; a [gx3d] count): all or none. */
+        behind=mn[3]<4096;
+        if(behind && mx[3]>=4096)return 0;
     }
-    if(behind&&front)return 0;
     /* Hidden: what the commands leave behind, without the vertices (each
      * command only sets state; the last one of each kind is what stays). */
     s.coord[0]=xyz[0];s.coord[1]=xyz[1];s.coord[2]=xyz[2];
-    if(v.haveTexcoord){
-        s.texcoord[0]=signbits(v.texcoord,16);
-        s.texcoord[1]=signbits(v.texcoord>>16,16);
+    if(v->haveTexcoord){
+        s.texcoord[0]=signbits(v->texcoord,16);
+        s.texcoord[1]=signbits(v->texcoord>>16,16);
         if(mode==0){
             s.resolvedTexcoord[0]=s.texcoord[0];
             s.resolvedTexcoord[1]=s.texcoord[1];
@@ -4073,12 +4231,12 @@ found:
             transform_texcoords(s.texcoord,1,s.resolvedTexcoord);
         }
     }
-    if(v.haveNormal){
-        for(j=0;j<3;j++)s.normal[j]=signbits(v.normal>>(j*10),10)*8;
-        s.normalValue=v.normal;
+    if(v->haveNormal){
+        for(j=0;j<3;j++)s.normal[j]=signbits(v->normal>>(j*10),10)*8;
+        s.normalValue=v->normal;
     }
-    if(v.haveColor)s.rgb=v.color&0x7FFF;
-    if(v.haveNormal||v.haveColor)s.rgbPending=v.normalLast;
+    if(v->haveColor)s.rgb=v->color&0x7FFF;
+    if(v->haveNormal||v->haveColor)s.rgbPending=v->normalLast;
     polys=polygons_of(s.primitive,n);
     sDiag.vertices+=n;
     __atomic_add_fetch(&sSkippedVertices,n,__ATOMIC_RELAXED);
@@ -4087,8 +4245,114 @@ found:
     sDiag.clipped+=polys;
     /* Its END_VTXS or BEGIN_VTXS is next; no vertex of it is kept. */
     s.nverts=0;
-    *sc=end;
+    *sc=*endp;
     return 1;
+}
+/* (the thread) The draw groups seen: by the block's hash, the group's place
+ * in it and where its first vertex starts from (a relative vertex adds to
+ * it). state 1: no box (another command among the vertices, or none);
+ * 2: the box; 3: it ends past its block (as before: skip_hidden_worth). */
+typedef struct GroupRec {
+    uint32_t h1,h2,count,i,word,endI,endWord;
+    int32_t start[3];
+    uint32_t state;
+    VertexScan v;
+} GroupRec;
+#define GROUP_SLOTS 4096u
+static GroupRec sGroups[GROUP_SLOTS];
+uint32_t NitroPort_Gx3dGroupStats[4];   /* (hits, looks, hidden, groups past their block) */
+static unsigned sGroupSkipsScene;   /* (the vertices of the groups the cache skipped in this scene: group_scene_end) */
+static inline GroupRec *group_slot(uint32_t h1,uint32_t h2,uint32_t i,uint32_t word)
+{
+    uint32_t k=h1^(h2*31u)^(i*0x9E3779B1u)^(word*0x85EBCA6Bu);
+    k^=k>>15;
+    return &sGroups[k&(GROUP_SLOTS-1u)];
+}
+static inline int group_is(const GroupRec *g,uint32_t h1,uint32_t h2,uint32_t count,uint32_t i,uint32_t word)
+{
+    return g->state && g->h1==h1 && g->h2==h2 && g->count==count && g->i==i && g->word==word &&
+           g->start[0]==s.coord[0] && g->start[1]==s.coord[1] && g->start[2]==s.coord[2];
+}
+/* Right after a BEGIN_VTXS in the block at sc->r (hashed h1, h2): as
+ * skip_hidden_vertices, from the group's record (made now if there's
+ * none). -1: no record to go by (as before). */
+static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
+{
+    GroupRec *g;
+    StreamCursor end;
+    VertexScan v;
+    int definite,crossed;
+
+    if(((s.texparam>>30)&3u)>=2u)return 0;
+    g=group_slot(h1,h2,sc->c.i,sc->c.word);
+    if(group_is(g,h1,h2,sc->c.count,sc->c.i,sc->c.word)){
+        NitroPort_Gx3dGroupStats[0]++;
+        if(g->state==1)return 0;
+        if(g->state==3)return -1;
+        end=*sc;
+        end.c.i=g->endI;end.c.word=g->endWord;
+        if(hidden_test(&g->v,sc,&end)){NitroPort_Gx3dGroupStats[2]++;sGroupSkipsScene+=g->v.n;return 1;}
+        return 0;
+    }
+    NitroPort_Gx3dGroupStats[1]++;
+    if(!hidden_scan(sc,&v,&end,&definite,&crossed)){
+        if(definite && !crossed){
+            g->h1=h1;g->h2=h2;g->count=sc->c.count;g->i=sc->c.i;g->word=sc->c.word;
+            g->start[0]=s.coord[0];g->start[1]=s.coord[1];g->start[2]=s.coord[2];
+            g->state=1;
+        }
+        return 0;
+    }
+    g->h1=h1;g->h2=h2;g->count=sc->c.count;g->i=sc->c.i;g->word=sc->c.word;
+    g->start[0]=s.coord[0];g->start[1]=s.coord[1];g->start[2]=s.coord[2];
+    /* (a box only when the command that ends it is in the block: the next
+     * entry, past the block's hash, may go on with more vertices) */
+    if(crossed || end.r!=sc->r || end.single || !end.c.word){
+        g->state=3;
+        NitroPort_Gx3dGroupStats[3]++;
+    }else{
+        g->state=2;
+        g->v=v;
+        g->endI=end.c.i;g->endWord=end.c.word;
+    }
+    if(hidden_test(&v,sc,&end)){NitroPort_Gx3dGroupStats[2]++;sGroupSkipsScene+=v.n;return 1;}
+    return 0;
+}
+/* (the thread, at each scene's SWAP_BUFFERS) The game's thread told to hash
+ * the blocks or not: after 30 scenes with fewer than 256 vertices a scene
+ * in groups skipped, not; then 2 scenes again in every 64 to see. (In the
+ * field's recordings 1,500-5,700 a scene; a battle's few small groups kept
+ * it on for nothing with a count of groups) */
+/* (the [groups] line, main_3ds.c) Whether the game's thread hashes now. */
+int NitroPort_Gx3dGroupsActive(void)
+{
+    return NitroPort_Gx3dGroupCache && __atomic_load_n(&sGroupsActive,__ATOMIC_RELAXED);
+}
+static void group_scene_end(void)
+{
+    static unsigned quiet,idle;
+    if(!NitroPort_Gx3dGroupCache)return;
+    if(sGroupSkipsScene>=256u){
+        quiet=0;idle=0;
+        if(!sGroupsActive)__atomic_store_n(&sGroupsActive,1,__ATOMIC_RELAXED);
+    }else if(sGroupsActive){
+        if(++quiet>=30u){quiet=0;idle=0;__atomic_store_n(&sGroupsActive,0,__ATOMIC_RELAXED);}
+    }else if(++idle>=62u){
+        idle=0;quiet=28u;   /* (two scenes to see) */
+        __atomic_store_n(&sGroupsActive,1,__ATOMIC_RELAXED);
+    }
+    sGroupSkipsScene=0;
+}
+static int skip_hidden_vertices_look(StreamCursor *sc)
+{
+    VertexScan v;
+    StreamCursor end;
+    int definite,crossed;
+
+    /* Texture coordinates from normals or vertices: done as usual. */
+    if(((s.texparam>>30)&3u)>=2u)return 0;
+    if(!hidden_scan(sc,&v,&end,&definite,&crossed))return 0;
+    return hidden_test(&v,sc,&end);
 }
 
 /* Whether to look a list over at all (skip_hidden_vertices). The look is
@@ -4135,6 +4399,8 @@ static uint32_t work_packets(uint32_t r,uint32_t end,uint32_t i,uint32_t word)
 {
     const uint32_t *w=&sRing[(r+2u)&RING_MASK];
     uint32_t count=sRing[(r+1u)&RING_MASK];
+    uint32_t gh1=0,gh2=0;
+    int groups=NitroPort_Gx3dGroupCache && packet_hash_of(r,&gh1,&gh2);
     for(;;){
         if(!word){
             if(i>=count)break;
@@ -4189,7 +4455,16 @@ static uint32_t work_packets(uint32_t r,uint32_t end,uint32_t i,uint32_t word)
                 sc.r=r;sc.end=end;sc.single=0;
                 sc.c.w=w;sc.c.count=count;sc.c.i=i;sc.c.word=word;
                 sListOrdinal++;
-                if(skip_hidden_worth() && skip_hidden_noted(skip_hidden_vertices(&sc))){
+#ifdef GX3D_LISTCENSUS
+                NitroPort_LcGroups++;
+#endif
+                {
+                    int skipped=groups?group_skip(&sc,gh1,gh2):-1;
+                    if(skipped<0)skipped=skip_hidden_worth() && skip_hidden_noted(skip_hidden_vertices(&sc));
+                    else skip_hidden_noted(skipped);
+                    if(!skipped)break;
+                }
+                {
                     if(sc.r!=r){
                         /* Ended in a later entry: go on there; in a block
                          * of packets where it stopped, a command of its own

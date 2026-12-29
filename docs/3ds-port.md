@@ -2790,3 +2790,41 @@ user: later).
 - **Also kept:** the close stops the worker threads before the services (the geometry and its second
   stage, the lower screen's thread, the 3D's helpers), joined or logged as `STILL RUNNING`. It wasn't the
   fix, but nothing is left running into `exit()` now.
+
+**The draw groups' cache (2026-12-28, same day).** The geometry thread on core 1 was the field's limit as
+an Old 3DS. `arm_profile.py` on the field recordings (`~/pokebw2-backups/recordings/o3ds-2026-12-11/`,
+`--threaded --stage-b`, the GPU path on): 2.5-4.0 M instructions a scene, 73% of it the geometry thread.
+`submit_vertex` (each vertex's transform, ~68 instructions of it the clip matrix) and `work_packets` (the
+commands' reading) were most of it. The replay's list census (`GX3D_CFLAGS=-DGX3D_LISTCENSUS`, `--look-all`)
+found:
+- 92-93% of a field scene's draw groups (the vertices after a `BEGIN_VTXS`) the same as the scene before's;
+- most vertices in groups wholly out of view (a town: 5,701 hidden, 2,568 in view);
+- the look that finds a hidden group (`skip_hidden_vertices`: its box worked out from all its commands)
+  cost about what it saved, so `skip_hidden_worth` looked only where the list in that place had been
+  hidden the scene before, or once in 16 scenes: on a walk most hidden groups were drawn.
+
+Built (`port_gx3d.c`, "the draw groups' cache"):
+- **The game's thread** hashes each block of packets as it copies it into the ring (two 32-bit lanes, the
+  copy and the hash in one pass), into a small table by the block's place in the ring.
+- **The geometry thread** keeps, for each group of a block it has seen (by the block's hash, the group's
+  place in it and where its first vertex starts from), the group's box, where it ends and what it leaves.
+  A known group is tested every scene by its box alone and, when hidden, passed over without reading a word;
+  when in view, drawn without the look. A box is kept only when the command that ends the group is in its
+  block (the next entry, past the hash, may go on with more vertices).
+- **The box test** (`hidden_test`) now takes each plane's largest and smallest value over the box from the
+  low corner and the edges' parts (exact, the same answers as the eight corners): 1,500 instructions a group
+  that way, run for every group every scene.
+- **Off where it saves nothing:** after 30 scenes with fewer than 256 vertices a scene in skipped groups
+  (a battle's models are all in view) the game's thread stops hashing; it tries 2 scenes in every 64.
+- `[groups]` line every 60 frames; `PORT_GX3D_GROUPS=0` (debug builds) turns it off.
+
+Checked with the replay (`--dump`) on all 14 recordings (field and battle), in three modes (plain,
+threaded with the second stage, the GPU path): every scene the same as before, but the GPU path's field
+scenes, which are the same as before's with `--look-all` (more hidden groups passed over changes which
+plain runs the GPU path takes; the same picture). ARM instructions a scene on the geometry thread: the
+field 12-15% fewer, a town 29%, battles the same; the game's thread +0.1-0.26 M in the field.
+
+On the console (Old 3DS mode, one session, the same route, a battle each): with it the field showed **17.9
+new 3D pictures a second (14.2 without)**, gaps of 5+ V-blanks 14% (29%), scenes left out 3.8 a second
+(6.9), the game 44.5 fps (43.1); battles about the same. The user: smoother. Now the game itself (~44 fps,
+a scene every other frame: ~22 scenes a second) is most of the limit: core 0 next.

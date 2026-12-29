@@ -1470,6 +1470,26 @@ static void Probe_Log(unsigned frames)
             sLastDrains = drains;
             sLastDrainMicros = drainMicros;
             {
+                /* (the draw groups' cache, port_gx3d.c: groups found in it,
+                 * looked at and kept, skipped as hidden, ending past their
+                 * block; whether the game's thread hashes the blocks now) */
+                extern uint32_t NitroPort_Gx3dGroupStats[4];
+                extern int NitroPort_Gx3dGroupsActive(void);
+                static uint32_t sLastGroups[4];
+                uint32_t g[4];
+                int k;
+
+                for (k = 0; k < 4; k++) {
+                    g[k] = __atomic_load_n(&NitroPort_Gx3dGroupStats[k], __ATOMIC_RELAXED);
+                }
+                NitroPort_Log("[groups] in these 60 frames: %lu found, %lu looked at, %lu hidden, %lu past their "
+                              "block; the blocks hashed: %s",
+                              (unsigned long)(g[0] - sLastGroups[0]), (unsigned long)(g[1] - sLastGroups[1]),
+                              (unsigned long)(g[2] - sLastGroups[2]), (unsigned long)(g[3] - sLastGroups[3]),
+                              NitroPort_Gx3dGroupsActive() ? "yes" : "no");
+                memcpy(sLastGroups, g, sizeof(g));
+            }
+            {
                 /* (an Old 3DS: scenes left out as a frame after one drawn) */
                 extern int NitroPort_Gx3dHalfRate;
                 extern uint32_t NitroPort_Gx3dHalfRateLeftOut(void);
@@ -6970,6 +6990,13 @@ static void StartGeometryThread(s32 priority)
         extern int NitroPort_Gx3dSkipBehind;
 
         NitroPort_Gx3dSkipBehind = atoi(getenv("PORT_GX3D_BEHIND"));
+    }
+    /* PORT_GX3D_GROUPS=0: the draw groups' cache off (port_gx3d.c), an A/B */
+    if (getenv("PORT_GX3D_GROUPS") != NULL && atoi(getenv("PORT_GX3D_GROUPS")) == 0) {
+        extern int NitroPort_Gx3dGroupCache;
+
+        NitroPort_Gx3dGroupCache = 0;
+        NitroPort_Log("[gx3d] the draw groups' cache off (PORT_GX3D_GROUPS=0)");
     }
 #endif
     sGxRunning = 1;

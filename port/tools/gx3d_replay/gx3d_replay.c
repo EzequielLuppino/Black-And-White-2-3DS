@@ -290,6 +290,13 @@ unsigned long replay_entry(const uint32_t *rec, size_t words, int loops, int thr
 #ifdef GX3D_REPLAY_GPUV
     NitroPort_Gx3dGpuVertices = 1;
 #endif
+#ifdef GX3D_REPLAY_LOOKALL
+    {
+        /* (every list looked at: skip_hidden_worth's guess left out) */
+        extern int NitroPort_Gx3dHiddenAlwaysLook;
+        NitroPort_Gx3dHiddenAlwaysLook = 1;
+    }
+#endif
     sStageBReplay = threaded > 1;
     replay(rec, words, loops, threaded);
     return sScenes;
@@ -375,6 +382,25 @@ int main(int argc, char **argv)
         NitroPort_Gx3dThreadWork(NULL, NULL, NULL, &skipped);
         printf("vertices in hidden lists, not worked out: %.1f a scene\n", sScenes ? (double)skipped / sScenes : 0.0);
     }
+#ifdef GX3D_LISTCENSUS
+    {
+        extern unsigned long NitroPort_LcScenes, NitroPort_LcGroups, NitroPort_LcLooked, NitroPort_LcHidden,
+            NitroPort_LcVertsHidden, NitroPort_LcVertsShown, NitroPort_LcSameAnywhere, NitroPort_LcSameVertsAnywhere,
+            NitroPort_LcSamePlace, NitroPort_LcNotFound, NitroPort_LcScanWords;
+        double sc = NitroPort_LcScenes ? (double)NitroPort_LcScenes : 1.0;
+
+        printf("[lists] a scene: %.0f draw groups, %.0f looked at (%.0f not worked out); hidden %.0f groups, %.0f vertices; "
+               "in view %.0f vertices; scanned %.0f command words\n",
+               NitroPort_LcGroups / sc, NitroPort_LcLooked / sc, NitroPort_LcNotFound / sc, NitroPort_LcHidden / sc,
+               NitroPort_LcVertsHidden / sc, NitroPort_LcVertsShown / sc, NitroPort_LcScanWords / sc);
+        printf("[lists] the same as a group of the scene before: %.1f%% of groups (%.1f%% of their vertices); "
+               "in the same place: %.1f%%\n",
+               NitroPort_LcLooked ? 100.0 * NitroPort_LcSameAnywhere / NitroPort_LcLooked : 0.0,
+               (NitroPort_LcVertsHidden + NitroPort_LcVertsShown)
+                   ? 100.0 * NitroPort_LcSameVertsAnywhere / (NitroPort_LcVertsHidden + NitroPort_LcVertsShown) : 0.0,
+               NitroPort_LcLooked ? 100.0 * NitroPort_LcSamePlace / NitroPort_LcLooked : 0.0);
+    }
+#endif
     if (sGpuDraws != 0 || getenv("GX3D_GPUV") != NULL) {
         extern uint32_t NitroPort_Gx3dGpuStats[4];
 
