@@ -2970,3 +2970,10 @@ in one FIFO call (it sent the command word alone, then the parameters: the word-
 entry a command), and the hash's loop takes four words a turn (the same hash): ~547 K, the same scenes in all 42
 replays (`GX3D_REPLAY_MERGE1` merges a word alone with the FIFO record after it, as the port now sends them).
 On the console (four scripted walks, alternating): within the walks' noise.
+
+**The draw groups' hash on the geometry thread: tried, taken back (2026-12-29).** The geometry thread worked the
+blocks' hash out from the ring itself instead of the game's thread as it copied them (the same scenes in all
+replays, the game's side's GX 547 K -> 380 K instructions a field scene). Five alternating scripted walks: the
+game's thread 8.32 -> 8.01 ms a field frame, but the geometry thread behind more often (scenes left out 210 ->
+249 a walk) and the stutters 3.65 -> 4.0 a second: core 1's geometry sets the field's pace, as with the second
+stage on core 1. `scripted_run.sh` now waits for a game whose walk is done to close before a run.

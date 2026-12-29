@@ -43,6 +43,12 @@ put() { # local file, upload URL, its sum's URL
   done
   return 1
 }
+# (a game whose walk is done is closing, after the last run's log: wait for
+# what it closes into rather than talk to it)
+for i in $(seq 30); do
+  curl -s --max-time 5 $G/ 2>/dev/null | grep -q '^playback: done' || break
+  sleep 2
+done
 until game_up || host_up; do echo "waiting for the game's network console or bw2-host"; sleep 10; done
 if game_up; then via=game; else via=host; fi
 echo "through: $via"
