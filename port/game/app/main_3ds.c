@@ -5146,6 +5146,8 @@ static void Bench2D(void)
 #endif
 
 static volatile int sGameTerminated;   /* (defined below, NitroPort_Terminate) */
+/* (START+SELECT's close, debug builds: PORT_QUIT_LAUNCH's) */
+volatile int Port_QuitByKeys;
 
 void NitroPort_OnFrame(void)
 {
@@ -5214,7 +5216,10 @@ void NitroPort_OnFrame(void)
         if ((held & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT) &&
             !(held & (KEY_L | KEY_R | KEY_ZL | KEY_ZR))) {
             if (++sQuitHeld == 60) {
+                extern volatile int Port_QuitByKeys;
+
                 NitroPort_Log("[pokebw2] START+SELECT held: closing (debug builds)");
+                Port_QuitByKeys = 1;
                 LogFlush();
                 __atomic_store_n(&sGameTerminated, 1, __ATOMIC_SEQ_CST);
             }
@@ -7468,12 +7473,12 @@ static void CoreTestSpin(void *arg)
 /* The game run again when it exits: the network console's restart
  * (debug_net.c) and the game's own soft reset (OS_ResetSystem, which the
  * DS does in ITCM). */
-void Port_RelaunchSelf(void)
+/* Rosalina's hb:ldr service, which hbmenu uses to launch a 3dsx: the 3dsx
+ * at path (on the SD card, from its root, with the leading slash) becomes
+ * its target, and the loader runs it when this app exits. Without Rosalina
+ * the port connect fails and the exit just returns to the menu. */
+static void HbLoaderTarget(const char *target)
 {
-    /* Rosalina's hb:ldr service, which hbmenu uses to launch a 3dsx: the
-     * new build (PUT /app.3dsx) becomes its target, and the loader runs it
-     * when this app exits. Without Rosalina the port connect fails and the
-     * exit just returns to the menu. */
     {
         /* The target as the Homebrew Launcher gives it: the path on the SD
          * card from its root, with the leading slash (without it the
@@ -7481,26 +7486,33 @@ void Port_RelaunchSelf(void)
          * Luma's dump of "loader", the whole console down, 2026-11-27);
          * then the arguments, argv[0] the full path, as it passes them (a
          * 0x400-byte block: the count, then the strings one after another). */
-        static const char path[] = "/3ds/Black-And-White-2-3DS/Black-And-White-2-3DS.3dsx";
-        static const char arg0[] = "sdmc:/3ds/Black-And-White-2-3DS/Black-And-White-2-3DS.3dsx";
+        static char path[256];
+        static char arg0[256 + 8];
         static u32 argv[0x400 / 4];
         Handle hbldr;
-        Result rc = svcConnectToPort(&hbldr, "hb:ldr");
+        Result rc;
 
+        if (target == NULL || target[0] != '/' || strlen(target) >= sizeof(path)) {
+            NitroPort_Log("[pokebw2] hb:ldr: not a target: %s", target != NULL ? target : "(none)");
+            return;
+        }
+        snprintf(path, sizeof(path), "%s", target);
+        snprintf(arg0, sizeof(arg0), "sdmc:%s", target);
+        rc = svcConnectToPort(&hbldr, "hb:ldr");
         if (R_SUCCEEDED(rc)) {
             u32 *cmdbuf = getThreadCommandBuffer();
 
             cmdbuf[0] = IPC_MakeHeader(2, 0, 2); /* HBLDR_SetTarget */
-            cmdbuf[1] = IPC_Desc_StaticBuffer(sizeof(path), 0);
+            cmdbuf[1] = IPC_Desc_StaticBuffer(strlen(path) + 1, 0);
             cmdbuf[2] = (uintptr_t)path;
             rc = svcSendSyncRequest(hbldr);
             if (R_SUCCEEDED(rc)) {
                 rc = (Result)cmdbuf[1];
             }
-            NitroPort_Log("[pokebw2] hb:ldr target: %08lx", (unsigned long)rc);
+            NitroPort_Log("[pokebw2] hb:ldr target %s: %08lx", path, (unsigned long)rc);
             memset(argv, 0, sizeof(argv));
             argv[0] = 1;
-            memcpy(&argv[1], arg0, sizeof(arg0));
+            memcpy(&argv[1], arg0, strlen(arg0) + 1);
             cmdbuf = getThreadCommandBuffer();
             cmdbuf[0] = IPC_MakeHeader(3, 0, 2); /* HBLDR_SetArgv */
             cmdbuf[1] = IPC_Desc_StaticBuffer(sizeof(argv), 1);
@@ -7515,6 +7527,11 @@ void Port_RelaunchSelf(void)
             NitroPort_Log("[pokebw2] hb:ldr connect failed (%08lx): plain exit", (unsigned long)rc);
         }
     }
+}
+
+void Port_RelaunchSelf(void)
+{
+    HbLoaderTarget("/3ds/Black-And-White-2-3DS/Black-And-White-2-3DS.3dsx");
 }
 
 /* The game's soft reset (L+R+Start+Select, or the game after an error):
@@ -8186,6 +8203,14 @@ int main(int argc, char **argv)
             LogFlush();
         }
         if (__atomic_load_n(&sGameTerminated, __ATOMIC_SEQ_CST)) {
+#if PORT_DEBUG
+            /* (PORT_QUIT_LAUNCH=/3ds/ftpd.3dsx, debug builds: after
+             * START+SELECT's close, that 3dsx launched by Rosalina's loader,
+             * as the Homebrew Launcher would: ftpd at once, for testing) */
+            if (Port_QuitByKeys && getenv("PORT_QUIT_LAUNCH") != NULL) {
+                HbLoaderTarget(getenv("PORT_QUIT_LAUNCH"));
+            }
+#endif
             /* (the game stopped itself: closed as from the HOME menu) */
             SuspendHook(APTHOOK_ONEXIT, NULL);
             break;

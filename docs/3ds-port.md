@@ -2858,3 +2858,14 @@ second (21.5% of the 3D pictures), the game 49.1 fps, 19.6 new 3D pictures a sec
 Engine A's 2D in the field (`render2d_rec` on a console recording, `PORT_2D_RECORD=LR`, L+R): its state taken
 0.78 ms and checked 0.80 ms every other frame, nothing drawn; the profile's 13% for the 2D step was mostly
 the debug build's own (the darkness check) and the 3D's thread among it.
+
+**START+SELECT can launch ftpd (2026-12-29).** `PORT_QUIT_LAUNCH=/3ds/ftpd.3dsx` (debug builds): after
+START+SELECT's close, that 3dsx is handed to Rosalina's loader (hb:ldr, `HbLoaderTarget`: the same as
+`Port_RelaunchSelf`, which now uses it) and runs as the game exits. The HOME menu's close is as before.
+Checked on the console: ftpd up by itself after the close.
+
+**The 3D's drawing thread as an Old 3DS (`PORT_GPU_PROFILE=1`'s [pprep] lines, 2026-12-29).** A field scene
+(50-200 triangles on the CPU path, the map's on the GPU path): the depths ("normalize") 1.7-2.1 ms, nearly
+the same for 53 triangles as for 195; the setup 1.2-3 ms; the batches' draws 1-3 ms; the CPU path's vertex
+build 4-6 us a triangle (the VFP's: libctru's threads run with FPSCR 0x03000000, flush-to-zero, so not
+denormals).
