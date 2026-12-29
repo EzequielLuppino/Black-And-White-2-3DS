@@ -215,6 +215,11 @@ void NitroPort_Gx3dSimulateLook(int shadows, int grade, int fixedSun, float elev
  * lo..hi (widened). */
 void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene, const NitroGx3dGpuDraw *d, NitroGx3dGpuVertex *out,
                                    float *depth, float *lo, float *hi);
+/* (the same for the draw's vertices i0..i1, NitroPort_Gx3dGpuPathColors
+ * first: the GPU path's vertices shared between two threads) */
+void NitroPort_Gx3dGpuPathVerticesRange(const NitroGx3dScene *scene, const NitroGx3dGpuDraw *d, NitroGx3dGpuVertex *out,
+                                        float *depth, uint32_t i0, uint32_t i1, float *lo, float *hi);
+void NitroPort_Gx3dGpuPathColors(void);
 /* The batches' steps timed one at a time (port_gx3d_vertex.c); t[5] the
  * plan (NitroPort_Gx3dBuildPlan) and t[6] the whole build
  * (NitroPort_Gx3dBuildRange over every triangle, with depths), as the 3D's

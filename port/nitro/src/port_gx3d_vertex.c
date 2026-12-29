@@ -991,8 +991,12 @@ static inline int32_t gpu_floor_int(float v)
  * them, without their edges moved out. The same functions, so a vertex's
  * depth is the CPU path's to the bit, and a polygon of the CPU path on the
  * same surface (a path on the ground) doesn't fight it. */
-void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene,const NitroGx3dGpuDraw *d,NitroGx3dGpuVertex *out,
-                                   float *depth,float *lo,float *hi)
+/* (the GPU path's vertices i0..i1 of the draw, out and depth the draw's
+ * first's: a part of it, on any thread, NitroPort_Gx3dGpuPathColors called
+ * first for the scene; the draw's own vertices and depths written, and the
+ * part's range into lo..hi) */
+void NitroPort_Gx3dGpuPathVerticesRange(const NitroGx3dScene *scene,const NitroGx3dGpuDraw *d,NitroGx3dGpuVertex *out,
+                                        float *depth,uint32_t i0,uint32_t i1,float *lo,float *hi)
 {
     float itw=sInverseSize[(d->texture_param>>20)&7u],ith=sInverseSize[(d->texture_param>>23)&7u];
     unsigned alpha=(d->polygon_attr>>16)&31u;
@@ -1002,8 +1006,8 @@ void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene,const NitroGx3dGp
     float height=(float)((d->viewport[3]-d->viewport[1]+1)&0xFF);
     float l=*lo,h=*hi;
     uint32_t i;
-    color_tables();
-    for(i=0;i<d->vcount;i++){
+    if(i1>d->vcount)i1=d->vcount;
+    for(i=i0;i<i1;i++){
         NitroGx3dVertex v;
         float inv,nz,w,dd;
         v.clip[0]=src[i].clip[0];v.clip[1]=src[i].clip[1];v.clip[2]=src[i].clip[2];v.clip[3]=src[i].clip[3];
@@ -1025,4 +1029,16 @@ void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene,const NitroGx3dGp
         if(dd>h)h=dd;
     }
     *lo=l;*hi=h;
+}
+/* (the colour tables the GPU path's vertices read: made, on one thread,
+ * before NitroPort_Gx3dGpuPathVerticesRange runs on two) */
+void NitroPort_Gx3dGpuPathColors(void)
+{
+    color_tables();
+}
+void NitroPort_Gx3dGpuPathVertices(const NitroGx3dScene *scene,const NitroGx3dGpuDraw *d,NitroGx3dGpuVertex *out,
+                                   float *depth,float *lo,float *hi)
+{
+    color_tables();
+    NitroPort_Gx3dGpuPathVerticesRange(scene,d,out,depth,0,d->vcount,lo,hi);
 }

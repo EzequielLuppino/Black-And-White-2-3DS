@@ -2877,3 +2877,13 @@ the conversions, to the bit the CPU path's `to_screen_into` (so the decals on th
 replay counts ~70,000 instructions a scene for them. `color_tables` returns at once when its three modes
 haven't changed (it was made again for each of the GPU path's draws; the same tables, the replay's 42 runs
 the same). Next: those vertices on core 1's helper.
+
+**The GPU path's vertices on core 1's helper too (2026-12-29).** `gpu_path_prepare` lays out the draws and
+their indices, then the vertices go in chunks of 32 to this thread and a helper on core 1 (`gpv_main`, beside
+the build's helper, at its priority), one counter between them (the job's number in its high bits: a chunk
+taken by a helper woken late isn't the next job's); each chunk keeps its own depth range, put together after.
+The same function for each vertex (`NitroPort_Gx3dGpuPathVerticesRange`, the colour tables made first), so the
+same vertices. The console, lean, one session: the GPU path's vertices 1,034 us a scene with it, 1,806 without;
+the depths 2.0 ms, 2.5; the helper took ~42% of the chunks, waited for ~70 times a second at ~0.1 ms; the map
+right. Stutters 3.9 a second against 4.1, the game 49.4 fps against 48.6: within a walk's noise.
+`PORT_GPV_HELP=0` (debug builds): this thread alone.

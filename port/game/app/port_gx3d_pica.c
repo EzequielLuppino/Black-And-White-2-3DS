@@ -96,6 +96,7 @@ static int sDepthMapExact;
 /* (the [gpuprep] line's depths by part: the GPU path's vertices, the taller
  * view's fog cap, the spread, the flush; sRowsTicks: the fog cap's, this scene) */
 static u64 sPrepDepthPart[4], sRowsTicks;
+extern uint32_t NitroPort_PicaGpvStats[4];   /* (the GPU path's vertices' chunks: gpu_path_prepare) */
 static u64 sBatchTex, sBatchState, sBatchDraw;   /* ([pprep2]: the batch loop's texture and state times, this scene) */   /* the scene's depth is the exact-iz affine */
 /* Where the drawing is, for the log when it hangs (NitroPort_PicaStageNow:
  * the stage, and the last draw): the GPU doesn't come back from a draw of
@@ -1638,6 +1639,7 @@ static volatile int sHelpQuit,sHelpLive;
 static volatile int sHelp1On=1;
 static int sHelp1Tried;   /* ("help1 0/1", a debug command) */
 static int sHelpO3dsPending;   /* (an Old 3DS: the helper on core 1, made at the first scene) */
+static int sHelpCore1;         /* (it is on core 1: the GPU path's vertices' helper beside it, gpv_start) */
 /* (its priority there, this thread's: at the lowest a piece it had begun
  * was held up behind engine B's drawing and the sound, this thread waiting
  * 134 ms for it each time, 78 times in a run, 2026-12-10; this one is below
@@ -1904,6 +1906,7 @@ static size_t build_scene(const NitroGx3dScene *scene,NitroGx3dGpuVertex *out,fl
         sHelpO3dsPending=0;
         sHelpThread=threadCreate(help_main,&sHelpCtx[0],16*1024,sHelpO3dsPrio,1,true);
         sHelpOn=sHelpThread!=NULL;
+        sHelpCore1=sHelpOn;
         NitroPort_Log("[pica] the scenes' vertices built %s (an Old 3DS)",
                       sHelpOn?"with a helper on core 1":"on the 3D's drawing thread alone: no thread on core 1");
     }
@@ -3117,6 +3120,14 @@ static void gpu_time_note(int kind)
                                     (unsigned long)(sPrepDepthPart[3]/sPrepN/(SYSCLOCK_ARM11/1000000)),
                                     (unsigned long)(sPrepSum[2]/sPrepN/(SYSCLOCK_ARM11/1000000)),
                                     (unsigned long)(sPrepSum[3]/sPrepN/(SYSCLOCK_ARM11/1000000)));
+            if(NitroPort_PicaGpvStats[0]|NitroPort_PicaGpvStats[1]){
+                NitroPort_Log("[gpupath] its vertices in chunks: here %lu, the helper's %lu; waited for it %lu times, "
+                              "%lu us",
+                              (unsigned long)NitroPort_PicaGpvStats[0],(unsigned long)NitroPort_PicaGpvStats[1],
+                              (unsigned long)NitroPort_PicaGpvStats[2],
+                              (unsigned long)(NitroPort_PicaGpvStats[3]/(SYSCLOCK_ARM11/1000000)));
+                memset(NitroPort_PicaGpvStats,0,sizeof(NitroPort_PicaGpvStats));
+            }
             memset(sPrepSum,0,sizeof(sPrepSum));
             memset(sPrepDepthPart,0,sizeof(sPrepDepthPart));
             sPrepN=0;
@@ -5905,6 +5916,80 @@ static int gpu_path_wanted(const NitroGx3dScene *scene,int slot)
     }
     return sGpuIdx[slot]!=NULL;
 }
+/* ---------------------------------------- the GPU path's vertices, shared
+ * (an Old 3DS) The GPU path's map vertices, each one's screen position and
+ * depth as the CPU path's (NitroPort_Gx3dGpuPathVerticesRange): 1.3-2.3 ms
+ * of a field scene on this thread, the VFP's (three divisions a vertex),
+ * while core 1 had room since the draw groups' cache. In chunks of
+ * GPV_CHUNK vertices, taken by this thread and a helper on core 1 from one
+ * counter (gpv_main): the same vertices, each chunk's own depth range,
+ * put together after. PORT_GPV_HELP=0 (debug builds): this thread alone. */
+#define GPV_CHUNK 32u
+#define GPV_CHUNKS 1024u
+typedef struct GpvChunk {
+    const NitroGx3dGpuDraw *g;
+    NitroGx3dGpuVertex *out;
+    float *depth;
+    uint32_t i0,i1;
+    float lo,hi;
+} GpvChunk;
+static GpvChunk sGpvChunk[GPV_CHUNKS];
+static const NitroGx3dScene *volatile sGpvScene;
+/* (sGpvNext: the job's number << 16 | the next chunk: a chunk taken from
+ * a job already done, by a helper woken late, is no chunk of the next) */
+static volatile uint32_t sGpvNext,sGpvCount,sGpvDone,sGpvJob;
+static Thread sGpvThread;
+static LightEvent sGpvGo;
+static int sGpvTried;
+uint32_t NitroPort_PicaGpvStats[4];   /* (chunks here, chunks the helper's, waits for it, ticks waited) */
+static void gpv_chunk(uint32_t k)
+{
+    GpvChunk *c=&sGpvChunk[k];
+    float lo=3.0e38f,hi=-3.0e38f;
+    NitroPort_Gx3dGpuPathVerticesRange(sGpvScene,c->g,c->out,c->depth,c->i0,c->i1,&lo,&hi);
+    c->lo=lo;c->hi=hi;
+    __atomic_add_fetch(&sGpvDone,1u,__ATOMIC_RELEASE);
+}
+/* (both threads) Chunks taken until none is left: how many this one did. */
+static uint32_t gpv_take(void)
+{
+    uint32_t n=0;
+    for(;;){
+        uint32_t v=__atomic_fetch_add(&sGpvNext,1u,__ATOMIC_ACQ_REL),k=v&0xFFFFu;
+        if((v>>16)!=__atomic_load_n(&sGpvJob,__ATOMIC_ACQUIRE) || k>=__atomic_load_n(&sGpvCount,__ATOMIC_ACQUIRE))
+            break;
+        gpv_chunk(k);
+        n++;
+    }
+    return n;
+}
+static void gpv_main(void *arg)
+{
+    (void)arg;
+    __atomic_fetch_add(&sHelpLive,1,__ATOMIC_SEQ_CST);
+    for(;;){
+        LightEvent_Wait(&sGpvGo);
+        if(__atomic_load_n(&sHelpQuit,__ATOMIC_SEQ_CST)){
+            __atomic_fetch_sub(&sHelpLive,1,__ATOMIC_SEQ_CST);
+            return;
+        }
+        NitroPort_PicaGpvStats[1]+=gpv_take();
+    }
+}
+/* (the first GPU path scene) The helper, beside the build's on core 1. */
+static void gpv_start(void)
+{
+    const char *v=getenv("PORT_GPV_HELP");
+    sGpvTried=1;
+    if(!sHelpOn || !sHelpCore1 || (v!=NULL && atoi(v)==0)){
+        NitroPort_Log("[gpupath] its vertices on the 3D's drawing thread alone%s",
+                      v!=NULL && atoi(v)==0?" (PORT_GPV_HELP=0)":"");
+        return;
+    }
+    LightEvent_Init(&sGpvGo,RESET_ONESHOT);
+    sGpvThread=threadCreate(gpv_main,NULL,16*1024,sHelpO3dsPrio,1,true);
+    NitroPort_Log("[gpupath] its vertices shared with a helper on core 1: %s",sGpvThread?"yes":"no");
+}
 /* (before normalize_depth) The draws' vertices after the CPU's count in
  * verts, their depths after the CPU's in depth, the range widened (lo, hi:
  * the CPU's pieces', when known); their indices in the slot's buffer.
@@ -5914,17 +5999,22 @@ static size_t gpu_path_prepare(const NitroGx3dScene *scene,int slot,NitroGx3dGpu
 {
     u16 *idx=sGpuIdx[slot];
     size_t at=count,room=NITRO_GX3D_PICA_MAX_VERTICES>count?NITRO_GX3D_PICA_MAX_VERTICES-count:0;
-    u32 ii=0,d,tris=0;
+    u32 ii=0,d,tris=0,nc=0,k;
+    int tint=__atomic_load_n(&NitroPort_PicaGpuTint,__ATOMIC_RELAXED);
     sGpuPathN=0;
+    if(!sGpvTried)gpv_start();
+    /* Where each draw's vertices go, its indices, and its chunks. */
     for(d=0;d<scene->gpu_dcount;d++){
         const NitroGx3dGpuDraw *g=&scene->gpu_draws[d];
         GpuPathDraw *o;
         u32 j;
-        if(g->vcount>room-(at-count) || ii+g->icount>NITRO_GX3D_GPU_INDICES){sGpuPathLeftOut++;break;}
+        if(g->vcount>room-(at-count) || ii+g->icount>NITRO_GX3D_GPU_INDICES ||
+           nc+(g->vcount+GPV_CHUNK-1u)/GPV_CHUNK>GPV_CHUNKS){sGpuPathLeftOut++;break;}
         if(!g->icount)continue;
-        NitroPort_Gx3dGpuPathVertices(scene,g,verts+at,depth+at,lo,hi);
-        if(__atomic_load_n(&NitroPort_PicaGpuTint,__ATOMIC_RELAXED)){
-            for(j=0;j<g->vcount;j++){verts[at+j].color[1]>>=2;verts[at+j].color[2]>>=2;}
+        for(j=0;j<g->vcount;j+=GPV_CHUNK){
+            GpvChunk *c=&sGpvChunk[nc++];
+            c->g=g;c->out=verts+at;c->depth=depth+at;
+            c->i0=j;c->i1=j+GPV_CHUNK<g->vcount?j+GPV_CHUNK:g->vcount;
         }
         for(j=0;j<g->icount;j++)idx[ii+j]=(u16)(scene->gpu_indices[g->ifirst+j]-g->vfirst+at);
         o=&sGpuPath[sGpuPathN++];
@@ -5933,6 +6023,36 @@ static size_t gpu_path_prepare(const NitroGx3dScene *scene,int slot,NitroGx3dGpu
         at+=g->vcount;
         ii+=g->icount;
         tris+=g->icount/3u;
+    }
+    /* The vertices: the chunks shared (the colour tables made first, here). */
+    NitroPort_Gx3dGpuPathColors();
+    sGpvScene=scene;
+    {
+        uint32_t job=(__atomic_load_n(&sGpvJob,__ATOMIC_RELAXED)+1u)&0xFFFFu;
+        __atomic_store_n(&sGpvDone,0u,__ATOMIC_RELAXED);
+        __atomic_store_n(&sGpvCount,nc,__ATOMIC_RELEASE);
+        __atomic_store_n(&sGpvJob,job,__ATOMIC_RELEASE);
+        __atomic_store_n(&sGpvNext,job<<16,__ATOMIC_RELEASE);
+    }
+    if(sGpvThread && nc>1u)LightEvent_Signal(&sGpvGo);
+    NitroPort_PicaGpvStats[0]+=gpv_take();
+    if(__atomic_load_n(&sGpvDone,__ATOMIC_ACQUIRE)<nc){
+        /* (the helper's last chunks: each a moment, GPV_CHUNK vertices) */
+        u64 w0=svcGetSystemTick();
+        NitroPort_PicaGpvStats[2]++;
+        while(__atomic_load_n(&sGpvDone,__ATOMIC_ACQUIRE)<nc){
+            if(svcGetSystemTick()-w0>SYSCLOCK_ARM11/5000u)svcSleepThread(50000);
+        }
+        NitroPort_PicaGpvStats[3]+=svcGetSystemTick()-w0;
+    }
+    /* (no chunk is taken past the count now: the next scene's set anew) */
+    __atomic_store_n(&sGpvCount,0u,__ATOMIC_RELEASE);
+    for(k=0;k<nc;k++){
+        if(sGpvChunk[k].lo<*lo)*lo=sGpvChunk[k].lo;
+        if(sGpvChunk[k].hi>*hi)*hi=sGpvChunk[k].hi;
+    }
+    if(tint){
+        for(k=count;k<at;k++){verts[k].color[1]>>=2;verts[k].color[2]>>=2;}
     }
     if(ii)pica_flush(idx,ii*(u32)sizeof(u16));
     sGpuPathIdxN=ii;
@@ -7134,6 +7254,7 @@ int NitroPort_PicaStopHelpers(int timeoutMs)
     for(waited=0;;waited++){
         for(i=0;i<2;i++)if(sHelpCtx[i].go)LightEvent_Signal(sHelpCtx[i].go);
         if(sAsyncThread)LightEvent_Signal(&sAsyncGo);
+        if(sGpvThread)LightEvent_Signal(&sGpvGo);
         if(__atomic_load_n(&sHelpLive,__ATOMIC_SEQ_CST)<=0 || waited>=timeoutMs)break;
         svcSleepThread(1000000LL);
     }
