@@ -96,6 +96,13 @@ static int sDepthMapExact;
 /* (the [gpuprep] line's depths by part: the GPU path's vertices, the taller
  * view's fog cap, the spread, the flush; sRowsTicks: the fog cap's, this scene) */
 static u64 sPrepDepthPart[4], sRowsTicks;
+/* (and its setup's: the edges and the frame's preparing, the textures, the
+ * frame's begin, its building to the vertices' flush; sSetupMark: this
+ * scene's marks between them) */
+static u64 sPrepSetupPart[4], sSetupMark[3];
+static unsigned sPrepSetupN;
+static u64 sPrepBatchTicks;   /* (the first eye's batches and edges: sPrT2 to sPrT3) */
+static unsigned sPrepBatchN;
 extern uint32_t NitroPort_PicaGpvStats[4];   /* (the GPU path's vertices' chunks: gpu_path_prepare) */
 static u64 sBatchTex, sBatchState, sBatchDraw;   /* ([pprep2]: the batch loop's texture and state times, this scene) */   /* the scene's depth is the exact-iz affine */
 /* Where the drawing is, for the log when it hangs (NitroPort_PicaStageNow:
@@ -3128,6 +3135,17 @@ static void gpu_time_note(int kind)
                               (unsigned long)(NitroPort_PicaGpvStats[3]/(SYSCLOCK_ARM11/1000000)));
                 memset(NitroPort_PicaGpvStats,0,sizeof(NitroPort_PicaGpvStats));
             }
+            if(sPrepSetupN)NitroPort_Log("[gpuprep] the setup's us a scene (%u): before the textures %lu, the textures %lu, "
+                                         "the frame's begin %lu, its building to the flush %lu; the batches and edges %lu",
+                                         sPrepSetupN,
+                                         (unsigned long)(sPrepSetupPart[0]/sPrepSetupN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sPrepSetupPart[1]/sPrepSetupN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sPrepSetupPart[2]/sPrepSetupN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sPrepSetupPart[3]/sPrepSetupN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sPrepBatchN?sPrepBatchTicks/sPrepBatchN/(SYSCLOCK_ARM11/1000000):0));
+            sPrepBatchTicks=0;sPrepBatchN=0;
+            memset(sPrepSetupPart,0,sizeof(sPrepSetupPart));
+            sPrepSetupN=0;
             memset(sPrepSum,0,sizeof(sPrepSum));
             memset(sPrepDepthPart,0,sizeof(sPrepDepthPart));
             sPrepN=0;
@@ -6520,6 +6538,7 @@ prepared:
         NitroPort_SceneBegins++;
         if(d>NitroPort_SceneBeginMax)NitroPort_SceneBeginMax=d;
     }
+    sSetupMark[0]=svcGetSystemTick();   /* (the [gpuprep] line's setup parts: the textures from here) */
     if(__atomic_load_n(&sTexEarly,__ATOMIC_RELAXED)){
         /* The scene's textures converted (or found unchanged) now, before
          * the wait for the GPU, not in the batches' loop after it: while the
@@ -6544,6 +6563,7 @@ prepared:
         }
         sTexEarlyTicks+=svcGetSystemTick()-te;
     }
+    sSetupMark[1]=svcGetSystemTick();   /* (the frame's begin from here) */
     if(dmode){
         rec=&sD3d[sD3dNext];
         sD3dNext=(sD3dNext+1)%D3D_RECS;
@@ -6607,6 +6627,7 @@ prepared:
         if(!began)return -1;
     }
     NITRO_WHERE(3,"gpu: building the frame");
+    if(eye==0)sSetupMark[2]=svcGetSystemTick();   /* (the frame's building from here) */
     /* Schedule the framebuffer's clear BEFORE drawing on it. */
     /* Depth24/stencil8 memory layout varies by byte packing; fill all
      * bits so the 24-bit depth is unambiguously the maximum (1.0). */
@@ -6664,6 +6685,13 @@ prepared:
     }
     sPrT2=svcGetSystemTick();
     if(eye==0){
+        if(sSetupMark[0]>=sPrT1 && sSetupMark[1]>=sSetupMark[0] && sSetupMark[2]>=sSetupMark[1] && sPrT2>=sSetupMark[2]){
+            sPrepSetupPart[0]+=sSetupMark[0]-sPrT1;
+            sPrepSetupPart[1]+=sSetupMark[1]-sSetupMark[0];
+            sPrepSetupPart[2]+=sSetupMark[2]-sSetupMark[1];
+            sPrepSetupPart[3]+=sPrT2-sSetupMark[2];
+            sPrepSetupN++;
+        }
         sPrepSum[0]+=sPrTb-sPrT0;
         sPrepSum[1]+=sPrTn-sPrTb;
         sPrepSum[2]+=sPrT1-sPrTn;
@@ -6971,6 +6999,7 @@ prepared:
     }
     if(gpuEdging)prof_mark(4,"edges");
     sPrT3=svcGetSystemTick();
+    if(eye==0 && sPrT3>=sPrT2){sPrepBatchTicks+=sPrT3-sPrT2;sPrepBatchN++;}
     if(sProfile && (sFrame&63u)==0){
         /* (integers: a double first in a log line prints garbage on a
          * stack 4 mod 8) */

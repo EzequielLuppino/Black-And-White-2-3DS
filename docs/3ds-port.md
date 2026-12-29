@@ -2887,3 +2887,15 @@ same vertices. The console, lean, one session: the GPU path's vertices 1,034 us 
 the depths 2.0 ms, 2.5; the helper took ~42% of the chunks, waited for ~70 times a second at ~0.1 ms; the map
 right. Stutters 3.9 a second against 4.1, the game 49.4 fps against 48.6: within a walk's noise.
 `PORT_GPV_HELP=0` (debug builds): this thread alone.
+
+**The drawing thread's setup, timed (2026-12-29).** A second `[gpuprep]` line splits the setup and adds the
+batches: a field scene's texture pass 1.8-2.6 ms (each texture's DS bytes hashed again each scene, to see it
+unchanged), the batches and edges 1.6-3.4, the frame's begin ~10 us (no wait for the GPU), its building to
+the flush ~0.4. `NitroPort_Gx3dTextureHash` now hashes the texels in four FNV lanes (`mix_words4`: the
+multiplies overlap) and the palettes and the 4x4 format's descriptors straight from their bank, not a call a
+byte: the pass 2,236 -> 1,790 us a scene on the console, nothing out of date (the user). A first version
+started the four lanes from the hash coming in: a texel's change, going on into the palette's lanes, cancelled
+out one time in ~256 (`port/tools/texhash_test.c` found it: every texel and palette byte flipped, the hash must
+change; it does now, as the old one did). The rest of the pass is reading the textures (cold); not hashing
+them needs knowing what the game wrote, and some of it writes VRAM straight (`fld3d_ci.c`, the map change's
+clears), past the SDK's GX_LoadTex: not done.

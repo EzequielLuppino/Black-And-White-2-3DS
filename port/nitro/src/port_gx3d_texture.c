@@ -537,6 +537,42 @@ static uint32_t mix_word(uint32_t hash, uint32_t word)
     hash = mix_byte(hash, (unsigned char)(word >> 16));
     return mix_byte(hash, (unsigned char)(word >> 24));
 }
+/* Words p[0..n/4) into hash, in four lanes of FNV-1a a word (each lane's
+ * step, (x ^ w) * an odd number, sends every word to a different state, so
+ * any changed word changes the result), put together at the end: the lanes'
+ * multiplies overlap, where one lane waited for each before it. The lanes
+ * start from constants and the hash coming in is taken once, at the end:
+ * started from it, a change before (the texels, coming into the palette's)
+ * was in all four lanes at once and cancelled out one time in ~256. The
+ * textures' hashes were 1.8-2.6 ms of a field scene on the 3D's thread as an
+ * Old 3DS, every texture's bytes read each scene (2026-12-29). */
+static uint32_t mix_words4(uint32_t hash, const unsigned char *p, uint32_t n)
+{
+    uint32_t a = 2166136261u, b = 0x9E3779B9u, c = 0x85EBCA6Bu, d = 0xC2B2AE35u, i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint32_t w0, w1, w2, w3;
+        memcpy(&w0, p + i, 4);
+        memcpy(&w1, p + i + 4, 4);
+        memcpy(&w2, p + i + 8, 4);
+        memcpy(&w3, p + i + 12, 4);
+        a = (a ^ w0) * 16777619u;
+        b = (b ^ w1) * 16777619u;
+        c = (c ^ w2) * 16777619u;
+        d = (d ^ w3) * 16777619u;
+    }
+    for (; i + 4 <= n; i += 4) {
+        uint32_t w;
+        memcpy(&w, p + i, 4);
+        a = (a ^ w) * 16777619u;
+    }
+    hash = (hash ^ a) * 16777619u;
+    hash = (hash ^ n) * 16777619u;
+    hash = (hash ^ b) * 16777619u;
+    hash = (hash ^ c) * 16777619u;
+    hash = (hash ^ d) * 16777619u;
+    for (; i < n; i++) hash = mix_byte(hash, p[i]);
+    return hash;
+}
 static uint32_t mix_texture(uint32_t hash, const NitroGx3dTexBanks *banks, uint32_t offset, uint32_t length)
 {
     while (length > 0) {
@@ -547,14 +583,11 @@ static uint32_t mix_texture(uint32_t hash, const NitroGx3dTexBanks *banks, uint3
         hash = mix_word(hash, bank ? 1u : 0u);
         if (bank) {
             const unsigned char *p = bank + (offset & 0x1ffff);
-            /* A word at a time (each step still changes the hash for any
-             * change in the word); texel data is 8-byte aligned. */
+            /* (four words at a time, mix_words4; texel data is 8-byte
+             * aligned) */
             if (((uintptr_t)p & 3u) == 0) {
-                for (; i + 4 <= n; i += 4) {
-                    uint32_t word;
-                    memcpy(&word, p + i, 4);
-                    hash = (hash ^ word) * 16777619u;
-                }
+                hash = mix_words4(hash, p, n);
+                i = n;
             }
             for (; i < n; i++) hash = mix_byte(hash, p[i]);
         }
@@ -566,6 +599,13 @@ static uint32_t mix_texture(uint32_t hash, const NitroGx3dTexBanks *banks, uint3
 static uint32_t mix_palette(uint32_t hash, const NitroGx3dTexBanks *banks, uint32_t offset, uint32_t length)
 {
     uint32_t i;
+    /* (in one slot that's there, word-aligned: its bytes straight from it,
+     * mix_words4; a byte a call to palette_u8 was most of a 256-colour
+     * texture's hash) */
+    if (length > 0 && (offset >> 14) == ((offset + length - 1u) >> 14) && (offset >> 14) < 6 &&
+        banks->palette[offset >> 14] && ((uintptr_t)(banks->palette[offset >> 14] + (offset & 0x3fffu)) & 3u) == 0) {
+        return mix_words4(mix_word(hash, 0x50414Cu), banks->palette[offset >> 14] + (offset & 0x3fffu), length);
+    }
     for (i = 0; i < length; i++) hash = mix_byte(hash, palette_u8(banks, offset + i));
     return hash;
 }
@@ -597,9 +637,22 @@ uint32_t NitroPort_Gx3dTextureHash(const NitroGx3dTexBanks *banks, uint32_t para
         uint32_t lastColor = 0;
         uint32_t b;
         hash = mix_texture(hash, banks, descriptors, blocks * 2u);
-        for (b = 0; b < blocks; b++) {
-            uint32_t entry = (texture_u16(banks, descriptors + b * 2u) & 0x3fffu) * 2u + 4u;
-            if (entry > lastColor) lastColor = entry;
+        {
+            /* (the descriptors in one bank that's there: read straight
+             * from it, not a call to texture_u16 a block) */
+            const unsigned char *bank = banks->texture[(descriptors >> 17) & 3];
+            if (bank && (descriptors >> 17) == ((descriptors + blocks * 2u - 1u) >> 17) && blocks > 0) {
+                const unsigned char *q = bank + (descriptors & 0x1ffffu);
+                for (b = 0; b < blocks; b++) {
+                    uint32_t entry = (((uint32_t)q[b * 2u] | ((uint32_t)q[b * 2u + 1u] << 8)) & 0x3fffu) * 2u + 4u;
+                    if (entry > lastColor) lastColor = entry;
+                }
+            } else {
+                for (b = 0; b < blocks; b++) {
+                    uint32_t entry = (texture_u16(banks, descriptors + b * 2u) & 0x3fffu) * 2u + 4u;
+                    if (entry > lastColor) lastColor = entry;
+                }
+            }
         }
         hash = mix_palette(hash, banks, palette_base * 16u, lastColor * 2u);
     } else {
