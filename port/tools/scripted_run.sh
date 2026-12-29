@@ -89,6 +89,12 @@ logpath=log; [ "${KEEP:-0}" = 1 ] && logpath=log-keep
 for try in $(seq 20); do
   curl -s --max-time 120 -o "$out" $G/$logpath
   grep -q '^\[debug\] pad playback done' "$out" 2>/dev/null && break
+  # (cut short and the game closed after it: the whole log from the card,
+  # through bw2-host)
+  if ! game_up && host_up; then
+    curl -s --max-time 120 -o "$out" $K/file/$D/log.txt
+    grep -q '^\[debug\] pad playback done' "$out" 2>/dev/null && { echo "the log taken from the card (bw2-host)"; break; }
+  fi
   [ $try = 20 ] && { echo "no whole log fetched"; exit 1; }
   sleep 5
 done

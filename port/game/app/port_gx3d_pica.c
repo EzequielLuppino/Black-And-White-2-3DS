@@ -103,6 +103,17 @@ static u64 sPrepSetupPart[4], sSetupMark[3];
 static unsigned sPrepSetupN;
 static u32 sTexHashN,sTexHashBytes,sTexHashAgain,sTexHashSeenN;   /* (get_texture's hashes, the [gpuprep] line) */
 static u64 sTexHashTicks;
+/* (the first eye's batches and edges by part: the GPU path's draws, the
+ * batches, the ID pass, the outlines; and the ID pass's batches) */
+static u64 sBatchPart[4];
+static u32 sBatchPartIds;
+/* (the batches' loop: the recorded commands' copy into the frame once it
+ * begins, and each batch's time after its state (the stencil, tests, draws)
+ * to the next's start) */
+static u64 sBatchPreCopy,sBatchPreWords,sBatchRest;
+static u64 sBatchTail[5];   /* (a batch's stencil part; an opaque one's to its draw, its draw; a translucent one's all, its draws) */
+static u32 sBatchTrN;
+static u32 sBatchRestN;
 static u64 sPrepBatchTicks;   /* (the first eye's batches and edges: sPrT2 to sPrT3) */
 static unsigned sPrepBatchN;
 extern uint32_t NitroPort_PicaGpvStats[4];   /* (the GPU path's vertices' chunks: gpu_path_prepare) */
@@ -148,6 +159,19 @@ static u32 sRawDraws;
  * sRawDrawOk (the last batch, a recording) and for citro3d's dirty flags,
  * and each flag's count among those) */
 static u32 sDrawsAll,sRawRefused[2],sRawDirtyBit[32];
+static s8 sUnifMtx=-1,sUnifStereo=-1;   /* the vertex program's uniforms */
+static s8 sUnifTcShift=-1;
+/* (a uniform the port sets between draws changed and not uploaded yet:
+ * citro3d's draw then, its update uploads it. The raw draw skipped that: a
+ * batch drawn flat at the screen's depth (batch_stereo) after one shifted, or
+ * the other way, took the stereo uniform of the one before, with the 3D
+ * slider up, 2026-12-29) */
+static int unif_dirty(void)
+{
+    const bool *d=C3D_FVUnifDirty[GPU_VERTEX_SHADER];
+    return (sUnifStereo>=0 && d[sUnifStereo]) || (sUnifTcShift>=0 && d[sUnifTcShift]) ||
+           (sUnifMtx>=0 && (d[sUnifMtx] || d[sUnifMtx+1] || d[sUnifMtx+2] || d[sUnifMtx+3]));
+}
 /* (and their times: citro3d's draws, the raw ones; the batch loop's
  * textures and states) */
 static u64 sDrawT[2],sLoopTexT,sLoopStateT;
@@ -259,7 +283,7 @@ static void draw_arrays(int first,int count)
             sRawRefused[1]++;
             for(k=2;k<32;k++)if(f&(1u<<k))sRawDirtyBit[k]++;
         }
-        if(sRawDrawOk && __atomic_load_n(&sRawDrawOn,__ATOMIC_RELAXED) && !(*flags&~3u) &&
+        if(sRawDrawOk && __atomic_load_n(&sRawDrawOn,__ATOMIC_RELAXED) && !(*flags&~3u) && !unif_dirty() &&
            gpuCmdBufSize-gpuCmdBufOffset>32u && !(gpuCmdBufOffset&1u)){
             u32 w[22]={GPU_TRIANGLES,0x0002025eu,1u,0x000f025fu,0x80000000u,0x000f0227u,(u32)count,0x000f0228u,
                        (u32)first,0x000f022au,1u,0x00010253u,0u,0x00010245u,1u,0x000f022eu,1u,0x00010245u,
@@ -274,6 +298,32 @@ static void draw_arrays(int first,int count)
         }
         sBatchDraw+=svcGetSystemTick()-t0;
     }
+}
+/* (the GPU path's draws) C3D_DrawElements(GPU_TRIANGLES, count,
+ * C3D_UNSIGNED_SHORT, indices): its own commands, as the SDK's libcitro3d
+ * writes them, without C3Di_UpdateContext, when nothing of citro3d's state
+ * nor the port's uniforms is waiting (as draw_arrays's raw draws): each of a
+ * field scene's ~19 such draws cost ~40 us through citro3d, 2026-12-29 */
+static u32 sRawElements,sElementsAll;
+static void draw_elements(int count,const u16 *indices)
+{
+    u32 *flags=(u32*)(void*)(__C3D_Context+32);
+    sElementsAll++;
+    if(__atomic_load_n(&sRawDrawOn,__ATOMIC_RELAXED) && !(*flags&~3u) && !unif_dirty() &&
+       gpuCmdBufSize-gpuCmdBufOffset>40u && !(gpuCmdBufOffset&1u)){
+        u32 pa=osConvertVirtToPhys(indices),base=*(u32*)(void*)(__C3D_Context+0x40);
+        if(pa>=base){
+            u32 w[30]={0x300u,0x0002025eu, 1u,0x000f025fu, (pa-base)|(1u<<31),0x000f0227u, (u32)count,0x000f0228u,
+                       0u,0x000f022au, 0x100u,0x00020229u, 0x100u,0x00020253u, 0u,0x00010245u, 1u,0x000f022fu,
+                       1u,0x00010245u, 0u,0x00020229u, 0u,0x00020253u, 1u,0x000f0231u, 0u,0x0008025eu,
+                       0u,0x0008025eu};
+            GPUCMD_AddRawCommands(w,30u);
+            *flags|=2u;
+            sRawElements++;
+            return;
+        }
+    }
+    C3D_DrawElements(GPU_TRIANGLES,count,C3D_UNSIGNED_SHORT,indices);
 }
 void NitroPort_PicaStage(const char *s){stage(s);}
 /* The 3D slider's stereo for the next scene (port_gx3d_image.c, before
@@ -1615,7 +1665,7 @@ static int scene2x_next_slot(void)
 static DVLB_s *sDvlb;
 static shaderProgram_s sProgram;
 static int sProgramReady;
-static s8 sUnifMtx=-1,sUnifStereo=-1;   /* the vertex program's uniforms */
+/* (the vertex program's uniforms: declared before draw_arrays) */
 /* The view last set (NitroPort_PicaSetView): set again after another
  * program has been bound (the programs' uniforms share the GPU's
  * registers, each at its own place). */
@@ -3240,10 +3290,12 @@ static void gpu_time_note(int kind)
                     at+=(size_t)snprintf(bits+at,sizeof(bits)-at," %d:%lu",k,(unsigned long)sRawDirtyBit[k]);
                 NitroPort_Log("[gpuprep] draws %lu: raw %lu, refused %lu (the last batch or a recording) and %lu "
                               "(citro3d's state dirty; its flag bits:%s); written directly: fragment state %lu, "
-                              "texture binds %lu",
+                              "texture binds %lu; the GPU path's draws %lu, raw %lu",
                               (unsigned long)sDrawsAll,(unsigned long)sRawDraws,(unsigned long)sRawRefused[0],
-                              (unsigned long)sRawRefused[1],bits,(unsigned long)sDirectFx,(unsigned long)sDirectTex);
+                              (unsigned long)sRawRefused[1],bits,(unsigned long)sDirectFx,(unsigned long)sDirectTex,
+                              (unsigned long)sElementsAll,(unsigned long)sRawElements);
                 sDirectFx=sDirectTex=0;
+                sElementsAll=sRawElements=0;
                 {
                     const u64 us=SYSCLOCK_ARM11/1000000;
                     u32 nc=sDrawsAll-sRawDraws;
@@ -3275,6 +3327,33 @@ static void gpu_time_note(int kind)
             }
             sTexHashN=sTexHashBytes=sTexHashAgain=0;
             sTexHashTicks=0;
+            if(sPrepBatchN)NitroPort_Log("[gpuprep] the batches and edges, us a scene: the GPU path's draws %lu, the batches "
+                                         "%lu, the ID pass %lu (%lu batches), the outlines %lu",
+                                         (unsigned long)(sBatchPart[0]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchPart[1]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchPart[2]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchPartIds/sPrepBatchN),
+                                         (unsigned long)(sBatchPart[3]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)));
+            memset(sBatchPart,0,sizeof(sBatchPart));
+            sBatchPartIds=0;
+            if(sPrepBatchN)NitroPort_Log("[gpuprep] the batches' loop, us a scene: the recorded commands' copy %lu (%lu words), "
+                                         "each batch's draws and tests %lu (%lu batches)",
+                                         (unsigned long)(sBatchPreCopy/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchPreWords/sPrepBatchN),
+                                         (unsigned long)(sBatchRest/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchRestN/sPrepBatchN));
+            sBatchPreCopy=sBatchPreWords=sBatchRest=0;
+            if(sPrepBatchN)NitroPort_Log("[gpuprep] the batches' tails, us a scene: the stencil %lu, to the opaque ones' draws "
+                                         "%lu, their draws %lu; the translucent ones %lu (%lu), their draws %lu",
+                                         (unsigned long)(sBatchTail[0]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchTail[1]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchTail[2]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchTail[3]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)),
+                                         (unsigned long)(sBatchTrN/sPrepBatchN),
+                                         (unsigned long)(sBatchTail[4]/sPrepBatchN/(SYSCLOCK_ARM11/1000000)));
+            memset(sBatchTail,0,sizeof(sBatchTail));
+            sBatchTrN=0;
+            sBatchRestN=0;
             if(sPrepSetupN)NitroPort_Log("[gpuprep] the setup's us a scene (%u): before the textures %lu, the textures %lu, "
                                          "the frame's begin %lu, its building to the flush %lu; the batches and edges %lu",
                                          sPrepSetupN,
@@ -5273,7 +5352,7 @@ static int sGpuEdges=0,sGpuEdgesReady,sEdgeTest;
 static C3D_Tex sEdDid,sEdEff,sEdCol,sEdGt,sEdLt,sEdBehind;
 static C3D_RenderTarget *sEdEffT,*sEdGtT,*sEdLtT,*sEdBehindT;
 static NitroGx3dGpuVertex *sEdQuad,*sEdQuadScene;
-static s8 sUnifTcShift=-1;
+/* (sUnifTcShift: declared before draw_arrays) */
 u32 NitroPort_PicaGpuEdgeScenes;
 /* (the [present] line: the passes' regions, their pixels in all; scenes
  * with nothing to outline) */
@@ -6293,7 +6372,7 @@ static void gpu_path_draw(const NitroGx3dScene *scene)
         fx_alpha_blend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,GPU_ONE,GPU_ZERO);
         fx_depth_test(true,depthFunc,GPU_WRITE_ALL);
         if(!room_for_draw())break;
-        C3D_DrawElements(GPU_TRIANGLES,(int)g->icount,C3D_UNSIGNED_SHORT,sGpuIdx[sGpuPathSlot]+g->ifirst);
+        draw_elements((int)g->icount,sGpuIdx[sGpuPathSlot]+g->ifirst);
     }
     batch_stereo(0);
     C3Di_UpdateContext();
@@ -6898,6 +6977,7 @@ prepared:
     /* (an Old 3DS: the GPU path's draws first; not recorded for the
      * presents, the direct mode's: never on there) */
     if(!dmode)gpu_path_draw(scene);
+    u64 bpT0=svcGetSystemTick();   /* (the batches' parts: the GPU path's draws before here) */
     {
     int bFrom=0;
     u32 *recBuf,recAt,lastAt=0;
@@ -6916,6 +6996,7 @@ prepared:
     recBuf=gpuCmdBuf;
     recAt=gpuCmdBufOffset;
     fx_reset();
+    u64 restAt=0;
     for(b=bFrom;b<=nbatches;b++){
         if(pre && eye==0 && !preOpened && (b==nbatches-1 || b==nbatches)){
             /* (the frame begun, its target bound, the recording copied in;
@@ -6946,11 +7027,17 @@ prepared:
                 return -1;
             }
             C3Di_UpdateContext();
-            GPUCMD_AddRawCommands(sPreBuf,preWords);
+            {
+                u64 pc0=svcGetSystemTick();
+                GPUCMD_AddRawCommands(sPreBuf,preWords);
+                sBatchPreCopy+=svcGetSystemTick()-pc0;
+                sBatchPreWords+=preWords;
+            }
             sBoundTexKnown=0;
             sFogMode=-1;
             fx_reset();
         }
+        if(restAt){sBatchRest+=svcGetSystemTick()-restAt;sBatchRestN++;restAt=0;}
         if(b==nbatches)break;
         /* (the last batch through citro3d's own draw, always: a frame of
          * replayed draws alone hung the console's GPU, 2026-11-27) */
@@ -6995,12 +7082,14 @@ prepared:
         bt2=svcGetSystemTick();
         sBatchTex+=bt1-bt0;
         sBatchState+=bt2-bt1;
+        if(eye==0)restAt=bt2;   /* (the batch's rest: from here to the next's start) */
         sLoopTexT+=bt1-bt0;
         sLoopStateT+=bt2-bt1;
         if(!room_for_draw()){
             if(pre && eye==0 && !preOpened){b=nbatches-1;continue;}   /* (the frame begun, the rest left out) */
             break;
         }
+        u64 tailT0=svcGetSystemTick();
         /* The stencil buffer keeps the polygon ID of each pixel's last
          * translucent draw, plus 64 (edge marking puts opaque IDs, 0-63,
          * there afterwards), 0xFF after an opaque one (and cleared to
@@ -7019,24 +7108,34 @@ prepared:
             }
         }
         fx_stencil_op(GPU_STENCIL_KEEP,GPU_STENCIL_KEEP,GPU_STENCIL_REPLACE);
+        if(eye==0)sBatchTail[0]+=svcGetSystemTick()-tailT0;
         if(!batch->translucent){
             fx_alpha_test(true,GPU_GREATER,0);
             fx_alpha_blend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,
                            GPU_ONE,GPU_ZERO);
             fx_depth_test(true,depthFunc,GPU_WRITE_ALL);
-            draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+            {
+                u64 dt0=svcGetSystemTick();
+                draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+                if(eye==0){sBatchTail[2]+=svcGetSystemTick()-dt0;sBatchTail[1]+=dt0-tailT0;}
+            }
             continue;
         }
         /* Translucent pass. A pixel that ends up with alpha 31 counts as
          * opaque on the DS: drawn as is, and it writes depth. A polygon
          * of alpha 31 here is only translucent through its texture, so
          * draw its fully opaque texels first, like opaque polygons ... */
+        u64 trT0=svcGetSystemTick(),trD=0;
         if(((attr>>16)&31u)==31u){
             fx_alpha_test(true,GPU_GREATER,254);
             fx_alpha_blend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ZERO,
                            GPU_ONE,GPU_ZERO);
             fx_depth_test(true,depthFunc,GPU_WRITE_ALL);
-            draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+            {
+                u64 d0=svcGetSystemTick();
+                draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+                trD+=svcGetSystemTick()-d0;
+            }
         }
         /* Alpha-0 texels aren't drawn at all (nor change the stencil). The
          * opaque texels drawn above fail the depth test this time. */
@@ -7056,8 +7155,14 @@ prepared:
         }
         fx_depth_test(true,depthFunc,
                       (attr&(1u<<11))?GPU_WRITE_ALL:GPU_WRITE_COLOR);
-        draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+        {
+            u64 d0=svcGetSystemTick();
+            draw_arrays(sGpuExp==2 && b==0?0:(int)batch->first,sGpuExp==2 && b==0?(int)count:(int)batch->count);
+            trD+=svcGetSystemTick()-d0;
+        }
+        if(eye==0){sBatchTail[3]+=svcGetSystemTick()-trT0;sBatchTail[4]+=trD;sBatchTrN++;}
     }
+    if(restAt){sBatchRest+=svcGetSystemTick()-restAt;sBatchRestN++;}
     batch_stereo(0);
     sRawDrawOk=0;
     if(dmode && rec){
@@ -7096,6 +7201,7 @@ prepared:
     }
     }
     if(__atomic_load_n(&sSceneScissor,__ATOMIC_RELAXED))C3D_SetScissor(GPU_SCISSOR_DISABLE,0,0,0,0);
+    u64 bpT1=svcGetSystemTick();   /* (the batches) */
     prof_mark(2,"draw");
     /* Edge marking needs each pixel's opaque polygon ID: the opaque
      * pixels drawn again (the same alpha tests), only where they're what
@@ -7157,6 +7263,7 @@ prepared:
         }
     }
     batch_stereo(0);
+    u64 bpT2=svcGetSystemTick();   /* (the ID pass) */
     prof_mark(3,"ids");
     /* The outlines drawn by the GPU, into this image (see gpu_edges) */
     if(gpuEdging && idBatches && idBox[2]>idBox[0]){
@@ -7179,6 +7286,13 @@ prepared:
     }
     if(gpuEdging)prof_mark(4,"edges");
     sPrT3=svcGetSystemTick();
+    if(eye==0){
+        sBatchPart[0]+=bpT0-sPrT2;
+        sBatchPart[1]+=bpT1-bpT0;
+        sBatchPart[2]+=bpT2-bpT1;
+        sBatchPart[3]+=sPrT3-bpT2;
+        sBatchPartIds+=idBatches;
+    }
     if(eye==0 && sPrT3>=sPrT2){sPrepBatchTicks+=sPrT3-sPrT2;sPrepBatchN++;}
     if(sProfile && (sFrame&63u)==0){
         /* (integers: a double first in a log line prints garbage on a

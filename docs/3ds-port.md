@@ -2986,3 +2986,15 @@ entries (~100 bytes each, ~25 KB: past the data cache) for each of ~70 batches; 
 palette goes first now, checked against the entry's own fields (a stale slot is only a search): the pass ~1,590
 -> ~1,320 us a field scene. Textures stay hashed every scene (exact: the user's choice; checking unchanged ones
 less often would have saved ~0.7 ms, a change up to ~130 ms late).
+
+**The batches and edges, by part; the GPU path's draws on the raw path; the raw draws and the port's uniforms
+(2026-12-29).** `[gpuprep]` lines split a scene's batches and edges: in the field the GPU path's draws ~0.8 ms
+(~19 a scene through `C3D_DrawElements`, ~40 us each), the batches ~1.7, no ID pass nor outlines; and the
+batches' tails: 29 of 36 batches translucent, ~1 ms of their two draws and the state between (putting that state
+out once before each draw saved ~7%: not kept). `draw_elements` writes the SDK libcitro3d's
+`C3D_DrawElements` commands itself under the raw path's conditions: ~95% of them, the GPU path's draws ~560 us.
+And the raw draws (`draw_arrays`, `draw_elements`) now go through citro3d while a uniform the port sets between
+draws (the stereo strength, the texture coordinates' shift, the view's matrix) waits to be uploaded:
+`batch_stereo`'s flat batches drawn raw took the batch before's stereo strength with the 3D slider up (since
+the raw path took most draws). No visual bugs (the user, watching two playbacks). `scripted_run.sh`: a log cut
+short as the game closed is taken from the card through bw2-host.
