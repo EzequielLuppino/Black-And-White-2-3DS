@@ -196,6 +196,41 @@ void Debug_OverrideInput(u16 *held, int *touchDown, u16 *tx, u16 *ty)
     Remote_Input(held, touchDown, tx, ty);
 }
 
+/* (PORT_PAD_PLAY_QUIT=1, once a PORT_PAD_PLAY_ONCE playback is done: the
+ * game closed as by START+SELECT, so PORT_QUIT_LAUNCH's ftpd follows; with
+ * the network console, once the PC has fetched the log after the end, or
+ * after 60 s of no requests -- an upload and a restart for the next run
+ * keep it -- and at once without it) */
+int Debug_PlayQuitDue(void)
+{
+    static int on = -1;
+    static u64 done;
+    const u64 sec = SYSCLOCK_ARM11;
+    u64 now;
+
+    if (on < 0) {
+        on = Debug_EnvInt("PORT_PAD_PLAY_QUIT", 0) != 0;
+    }
+    if (!on || !Pad_PlayDone()) {
+        return 0;
+    }
+    now = svcGetSystemTick();
+    if (done == 0) {
+        done = now;
+    }
+    if (!Net_On()) {
+        return 1;
+    }
+    if (Net_LogFetchTick() > done) {
+        return 1;
+    }
+    {
+        u64 last = Net_LastRequestTick() > done ? Net_LastRequestTick() : done;
+
+        return now - last > 60 * sec;
+    }
+}
+
 int Debug_RestartRequested(void)
 {
     return Net_RestartRequested();

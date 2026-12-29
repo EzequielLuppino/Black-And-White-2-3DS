@@ -75,6 +75,8 @@ int Debug_GameFrameInputOwned(void);
 
 /* The console asked for a restart (a new build was uploaded). */
 int Debug_RestartRequested(void);
+/* A finished scripted walk wants the game closed (PORT_PAD_PLAY_QUIT). */
+int Debug_PlayQuitDue(void);
 
 /* Relaunches the app through Rosalina's hb:ldr (the new 3dsx), or exits. */
 void Debug_RelaunchApp(void);
@@ -122,6 +124,7 @@ static inline void Debug_FrameFb(const void *fbTop, const void *fbBottom, const 
     (void)fbTop; (void)fbBottom; (void)fbTopRight;
 }
 static inline int Debug_RestartRequested(void) { return 0; }
+static inline int Debug_PlayQuitDue(void) { return 0; }
 static inline void Debug_RelaunchApp(void) {}
 static inline void Debug_SaveRecording(void) {}
 static inline void Debug_SnapshotNow(void) {}

@@ -101,6 +101,18 @@ int Net_TakeCmdPending(void)
 
 /* Whether the network console runs: then a new cmd.txt comes through it
  * (Net_NoteCmd), and the game needn't look at the SD card for one. */
+/* (the last request's tick, and the last GET /log's: when a finished
+ * playback closes the game, debug_main.c's Debug_PlayQuitDue) */
+static volatile u64 s_last_req_tick, s_log_tick;
+u64 Net_LastRequestTick(void)
+{
+    return s_last_req_tick;
+}
+u64 Net_LogFetchTick(void)
+{
+    return s_log_tick;
+}
+
 int Net_On(void)
 {
 #if PORT_NET
@@ -460,17 +472,57 @@ static void handle(int c)
     }
 
     NitroPort_Log("[debug] net %s %s", method, path);
+    s_last_req_tick = svcGetSystemTick();
 
     if (strcmp(method, "GET") == 0) {
         if (strcmp(path, "/") == 0) {
+            u32 at, of;
+            int play = Pad_PlayState(&at, &of);
+
             snprintf(status, sizeof(status),
-                     "Black and White 2 3DS, frame %lu\nrecording: %s\nlog: GET /log\nsnapshot: GET /snapshot.bin\n"
-                     "restart: GET /restart\n",
-                     Debug_Frame(), Pad_Recording() ? "on" : "off");
+                     "Black and White 2 3DS, frame %lu\nrecording: %s\nplayback: %s %lu/%lu\nlog: GET /log\n"
+                     "snapshot: GET /snapshot.bin\nrestart: GET /restart\n",
+                     Debug_Frame(), Pad_Recording() ? "on" : "off",
+                     play == 2 ? "done" : play == 1 ? "playing" : "off", (unsigned long)at, (unsigned long)of);
             respond(c, "200 OK", status, strlen(status), "text/plain");
-        } else if (strcmp(path, "/log") == 0) {
+        } else if (strncmp(path, "/sum/", 5) == 0 && path[5] != '\0' && strchr(path + 5, '/') == NULL &&
+                   strstr(path, "..") == NULL && strlen(path) < 64) {
+            /* (a file of the game's folder: its size and FNV-1a, for the
+             * PC to check an upload, port/tools/scripted_run.sh) */
+            char full[96];
+            FILE *file;
+
+            snprintf(full, sizeof(full), "%s/%s", DEBUG_DATA_DIR, path + 5);
+            file = fopen(full, "rb");
+            if (file == NULL) {
+                respond(c, "404 Not Found", "no such file\n", 13, "text/plain");
+            } else {
+                unsigned char *buf = (unsigned char *)malloc(CHUNK);
+                u32 h = 2166136261u;
+                unsigned long size = 0;
+                size_t got;
+
+                while (buf != NULL && (got = fread(buf, 1, CHUNK, file)) > 0) {
+                    size_t k;
+
+                    for (k = 0; k < got; k++) {
+                        h = (h ^ buf[k]) * 16777619u;
+                    }
+                    size += got;
+                }
+                fclose(file);
+                free(buf);
+                snprintf(status, sizeof(status), "%lu %08lx\n", size, (unsigned long)h);
+                respond(c, "200 OK", status, strlen(status), "text/plain");
+            }
+        } else if (strcmp(path, "/log") == 0 || strcmp(path, "/log-keep") == 0) {
+            /* (/log-keep: a look that doesn't count as the fetch that lets a
+             * finished scripted walk close the game) */
             Debug_FlushLog();
             serve_file(c, DEBUG_LOG_PATH);
+            if (path[4] == '\0') {
+                s_log_tick = svcGetSystemTick();
+            }
         } else if (strcmp(path, "/log.prev") == 0) {
             serve_file(c, DEBUG_LOG_PREV_PATH);
         } else if (strcmp(path, "/scene.bin") == 0) {

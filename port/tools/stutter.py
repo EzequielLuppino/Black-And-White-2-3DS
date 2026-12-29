@@ -16,6 +16,8 @@ for f in sys.argv[1:]:
     L=open(f,errors='replace').read().split('\n')
     cur={};g=[0]*26;c=[0]*13;cc=[0]*6;fine=False;T=0;n=0
     for l in L:
+        # (a scripted walk's measuring ends with its playback: PORT_PAD_PLAY_ONCE)
+        if l.startswith('[debug] pad playback done'): break
         m=re.match(r"\[perf\] 60 frames in ([\d.]+) ms.*worker ([\d.]+)/[\d.]+ ms busy, (\d+) scenes",l)
         if m: cur=dict(wall=float(m.group(1)),worker=float(m.group(2)),sc=int(m.group(3))); continue
         field=cur and 25<=cur['sc']<=36 and cur['worker']>6

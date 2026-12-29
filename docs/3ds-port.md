@@ -2913,3 +2913,27 @@ off if not as expected). The console, lean, one session: raw draws ~92%, citro3d
 against 0.8-1.6 ms, the batches and edges 1.4-3.1 ms against 1.9-3.8; stutters 3.6 a second against 4.5, game
 frames over 50 ms 2.4% against 4.4%; no visual bugs (the user). `PORT_DIRECT_STATE=0` (debug builds):
 citro3d's.
+
+### The scripted test loop (2026-12-29)
+
+Console tests now run without anyone at the console, on one recorded walk:
+
+- **The walk**: recorded once from launch (`PORT_PAD_RECORD=1`, closed with START+SELECT: `input.bin`, a
+  record per game frame, with fixed random seeds and a clock on game frames), its start save kept beside it.
+  Played with `PORT_PAD_PLAY=1 PORT_PAD_PLAY_ONCE=1`: once, not looped, ending at the recording's first
+  START+SELECT with `[debug] pad playback done` in the log (`stutter.py` stops counting there).
+  `PORT_PAD_PLAY_QUIT=1` then closes the game as START+SELECT does (into `PORT_QUIT_LAUNCH`), once the PC has
+  fetched `GET /log` (`/log-keep` doesn't count), or after 60 s with no request.
+- **The game's network console** is a build option: `make PORT_DEBUG=1 PORT_NET=1`. `PORT_LEAN=1` leaves the
+  whole harness out unless `PORT_DBG_HARNESS=1`, which the playback needs. `GET /` now shows the playback's
+  state; `GET /sum/NAME` a file's size and FNV-1a, to check an upload.
+- **bw2-host** (`port/tools/bw2_host`, `make` -> `/3ds/bw2-host.3dsx`): our own small app in ftpd's place,
+  HTTP on port 8081. It gets, puts (to `.part`, renamed when whole), checksums, lists, deletes files and makes
+  folders anywhere on the SD card, launches any 3dsx (Rosalina's `hb:ldr`, as the game's own relaunch) or
+  installed title (`/title/ID`), and reboots. The test settings close the game into it.
+- **`port/tools/scripted_run.sh OUT.log app=... env=... save=... input=...`**: through the game's console
+  (8080) or bw2-host (8081), whichever answers: the files up and checked, the game (re)launched, the playback
+  waited on, the log fetched and summarized.
+
+The recorded walk is followed exactly: its 613 archive opens in the same order in every playback. The same
+build in four playbacks: 4.1, 4.1, 3.8, 3.8 stutters a second (hand walks varied ~15%).

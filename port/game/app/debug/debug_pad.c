@@ -63,6 +63,34 @@ static PadRecFrame s_cur;        /* the input of the latest frame hook */
 static u32 s_game_frames;        /* the game's key reads since launch */
 static int s_deterministic;
 static u32 s_seeds;
+/* (PORT_PAD_PLAY_ONCE=1: the playback played once, not looped, and ended
+ * early at its first START+SELECT, the recording's close: then the real
+ * input again and "[debug] pad playback done" in the log, where a scripted
+ * walk's measuring ends; port/tools/scripted_run.sh waits for it) */
+static int s_play_once;
+static int s_play_done;
+static void play_done(const char *why)
+{
+    s_playing = 0;
+    s_play_done = 1;
+    NitroPort_Log("[debug] pad playback done (%s: record %lu of %lu, game frame %lu)", why,
+                  (unsigned long)s_play_index, (unsigned long)s_play_count, (unsigned long)s_game_frames);
+    Debug_FlushLog();
+}
+int Pad_PlayDone(void)
+{
+    return s_play_done;
+}
+int Pad_PlayState(u32 *index, u32 *count)
+{
+    if (index) {
+        *index = s_play_index;
+    }
+    if (count) {
+        *count = s_play_count;
+    }
+    return s_play_done ? 2 : s_playing ? 1 : 0;
+}
 
 static void Pad_PlayAdvance(void);
 
@@ -171,6 +199,11 @@ int Pad_GameFrame(u16 *held, int *touchDown, u16 *tx, u16 *ty)
     int played = 0;
 
     s_game_frames++;
+    if (s_playing && s_play_game && s_play_count != 0 && s_play_once &&
+        (s_play[s_play_index].held & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
+        play_done("the recording's START+SELECT");
+        memset(&s_play_last, 0, sizeof(s_play_last));
+    }
     if (s_playing && s_play_game && s_play_count != 0) {
         s_play_last = s_play[s_play_index];
         *held = s_play_last.held;
@@ -258,6 +291,10 @@ void Pad_PlayAdvance(void)
     }
     s_play_index++;
     if (s_play_index >= s_play_count) {
+        if (s_play_once) {
+            play_done("its end");
+            return;
+        }
         s_play_index = 0;
     }
 }
@@ -295,9 +332,11 @@ void Pad_Play(const char *path)
     s_play_index = 0;
     s_play_game = s_play[0].kind == PADREC_GAME_FRAME && s_play[0].pad[0] == 'G' && s_play[0].pad[1] == 'F';
     memset(&s_play_last, 0, sizeof(s_play_last));
+    s_play_once = Debug_EnvInt("PORT_PAD_PLAY_ONCE", 0) != 0;
+    s_play_done = 0;
     s_playing = 1;
-    NitroPort_Log("[debug] pad playing %lu frames from %s (looping, a record per %s)", (unsigned long)count, path,
-                  s_play_game ? "game frame" : "frame hook");
+    NitroPort_Log("[debug] pad playing %lu frames from %s (%s, a record per %s)", (unsigned long)count, path,
+                  s_play_once ? "once" : "looping", s_play_game ? "game frame" : "frame hook");
 }
 
 void Pad_StopPlay(void)

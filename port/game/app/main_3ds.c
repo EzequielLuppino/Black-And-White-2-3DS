@@ -5212,9 +5212,19 @@ void NitroPort_OnFrame(void)
          * game's thread parked at its next hook. A second, not a press: the
          * game uses both buttons, and a player's build hasn't it at all) */
         static unsigned sQuitHeld;
+        static int sPlayQuit;
+        u16 quitKeys = held;
 
-        if ((held & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT) &&
-            !(held & (KEY_L | KEY_R | KEY_ZL | KEY_ZR))) {
+        if (!sPlayQuit && DbgHarness() && Debug_PlayQuitDue()) {
+            /* (a scripted walk's end: closed the same way, the game's own
+             * input untouched) */
+            sPlayQuit = 1;
+            sQuitHeld = 59;
+            quitKeys = KEY_START | KEY_SELECT;
+            NitroPort_Log("[pokebw2] the scripted walk is done: closing as by START+SELECT");
+        }
+        if ((quitKeys & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT) &&
+            !(quitKeys & (KEY_L | KEY_R | KEY_ZL | KEY_ZR))) {
             if (++sQuitHeld == 60) {
                 extern volatile int Port_QuitByKeys;
 

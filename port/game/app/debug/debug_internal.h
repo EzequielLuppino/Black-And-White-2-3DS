@@ -51,6 +51,8 @@ void Net_NoteCmd(void);
 int Net_TakeCmdPending(void);
 /* Whether the network console runs (PORT_NET builds with PORT_NET_SERVER=1). */
 int Net_On(void);
+u64 Net_LastRequestTick(void);
+u64 Net_LogFetchTick(void);
 
 /* debug_frame.c: the state snapshot taken at a title frame (PORT_SNAP_TITLE),
  * and the sub engine's OBJ state logged with it */
@@ -62,6 +64,8 @@ void Pad_StopRecord(void);
 int Pad_Recording(void);
 void Pad_Play(const char *path);
 void Pad_StopPlay(void);
+int Pad_PlayDone(void);
+int Pad_PlayState(u32 *index, u32 *count);   /* 0 off, 1 playing, 2 done */
 /* The frame's input is what the game will see: record it */
 void Pad_OnFrame(u16 held, int touchDown, u16 tx, u16 ty);
 /* The recording, when playing, replaces the frame's real input */
