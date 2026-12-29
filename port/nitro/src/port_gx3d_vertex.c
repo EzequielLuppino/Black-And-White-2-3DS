@@ -116,7 +116,13 @@ static uint8_t sColor24Of[33];
 static int sColor24Made;
 static void color_tables(void)
 {
+    /* (made again only when the modes it's made from changed: called for
+     * each of the GPU path's draws, 13-18 a field scene, it was 46,000
+     * instructions a scene doing the same each time, 2026-12-29) */
+    static int sMade, sMadeExpand, sMadeVertex6, sMadeOther;
     unsigned v;
+    if(sMade && sMadeExpand==sColorExpand && sMadeVertex6==sVertex6 && sMadeOther==sColorOther)return;
+    sMade=1;sMadeExpand=sColorExpand;sMadeVertex6=sVertex6;sMadeOther=sColorOther;
     for(v=0;v<32u;v++){
         sChannel8[v]=quant6(color8(v));
         sAlpha8[v]=color8(v);

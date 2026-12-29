@@ -2869,3 +2869,11 @@ Checked on the console: ftpd up by itself after the close.
 the same for 53 triangles as for 195; the setup 1.2-3 ms; the batches' draws 1-3 ms; the CPU path's vertex
 build 4-6 us a triangle (the VFP's: libctru's threads run with FPSCR 0x03000000, flush-to-zero, so not
 denormals).
+
+**The depths' part of a field scene (2026-12-29).** The `[gpuprep]` line now splits its "depths": the GPU
+path's map vertices (`NitroPort_Gx3dGpuPathVertices`) 1.3-2.3 ms for ~400-570 vertices, the spread 0.5-0.7,
+the flush ~0.1, the taller view's fog cap 0 in the field. The vertices are the VFP's: three divisions each and
+the conversions, to the bit the CPU path's `to_screen_into` (so the decals on the map don't fight it); the
+replay counts ~70,000 instructions a scene for them. `color_tables` returns at once when its three modes
+haven't changed (it was made again for each of the GPU path's draws; the same tables, the replay's 42 runs
+the same). Next: those vertices on core 1's helper.

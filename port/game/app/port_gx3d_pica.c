@@ -93,6 +93,9 @@ static __attribute__((noinline)) void pica_invalidate(const void *p,u32 n)
 extern u32 gpuCmdBufSize,gpuCmdBufOffset;
 static unsigned sDrawsCut;   /* draws left out for want of room ([perf]) */
 static int sDepthMapExact;
+/* (the [gpuprep] line's depths by part: the GPU path's vertices, the taller
+ * view's fog cap, the spread, the flush; sRowsTicks: the fog cap's, this scene) */
+static u64 sPrepDepthPart[4], sRowsTicks;
 static u64 sBatchTex, sBatchState, sBatchDraw;   /* ([pprep2]: the batch loop's texture and state times, this scene) */   /* the scene's depth is the exact-iz affine */
 /* Where the drawing is, for the log when it hangs (NitroPort_PicaStageNow:
  * the stage, and the last draw): the GPU doesn't come back from a draw of
@@ -3103,13 +3106,19 @@ static void gpu_time_note(int kind)
                 sWindowT0=now;
                 sRenderTicks=sPresentAllTicks=0;
             }
-            if(sPrepN)NitroPort_Log("[gpuprep] us a scene (%lu): build %lu, depths %lu, fog+banks %lu, setup %lu",
+            if(sPrepN)NitroPort_Log("[gpuprep] us a scene (%lu): build %lu, depths %lu (the GPU path's vertices %lu, "
+                                    "the fog cap %lu, spread %lu, flush %lu), fog+banks %lu, setup %lu",
                                     (unsigned long)sPrepN,
                                     (unsigned long)(sPrepSum[0]/sPrepN/(SYSCLOCK_ARM11/1000000)),
                                     (unsigned long)(sPrepSum[1]/sPrepN/(SYSCLOCK_ARM11/1000000)),
+                                    (unsigned long)(sPrepDepthPart[0]/sPrepN/(SYSCLOCK_ARM11/1000000)),
+                                    (unsigned long)(sPrepDepthPart[1]/sPrepN/(SYSCLOCK_ARM11/1000000)),
+                                    (unsigned long)(sPrepDepthPart[2]/sPrepN/(SYSCLOCK_ARM11/1000000)),
+                                    (unsigned long)(sPrepDepthPart[3]/sPrepN/(SYSCLOCK_ARM11/1000000)),
                                     (unsigned long)(sPrepSum[2]/sPrepN/(SYSCLOCK_ARM11/1000000)),
                                     (unsigned long)(sPrepSum[3]/sPrepN/(SYSCLOCK_ARM11/1000000)));
             memset(sPrepSum,0,sizeof(sPrepSum));
+            memset(sPrepDepthPart,0,sizeof(sPrepDepthPart));
             sPrepN=0;
             memset(sEyeT,0,sizeof(sEyeT));
             memset(sEyeN,0,sizeof(sEyeN));
@@ -4785,7 +4794,9 @@ static void normalize_depth_into(NitroGx3dGpuVertex *v,size_t count,size_t extra
     o->capOn=0;
     /* (only for the fog: without it the cap isn't used, setup_fog) */
     if(screenHeight>192u && count && (disp3d&0x80u) && !(disp3d&0x40u)){
+        u64 tr=svcGetSystemTick();
         float cap=ds_rows_farthest(v,depth,count,wbuffer,192.0f/(float)screenHeight);
+        sRowsTicks+=svcGetSystemTick()-tr;
         if(cap>=0.0f && cap<hi){
             o->cap=cap;
             o->capOn=1;
@@ -6274,12 +6285,22 @@ static int pica_render(const NitroGx3dScene *scene, unsigned *dropped)
             extra=gpu_path_prepare(scene,slot,verts,count,sVertexDepth,&lo,&hi);
             if(sBuildRangeOk){sBuildLo=lo;sBuildHi=hi;}
         }
-        if(extra){sRowsIdx=sGpuIdx[slot];sRowsIdxN=sGpuPathIdxN;}
-        normalize_depth(verts,count,extra,exact?(scene->swap_param&~2u):scene->swap_param,
-                        scene->screen_height,1,0);
-        sRowsIdx=NULL;
-        sDepthMapExact=0;
-        if(extra)pica_flush(verts+count,(u32)(extra*sizeof(*verts)));
+        {
+            u64 ta=svcGetSystemTick(),tb,tc;
+            sPrepDepthPart[0]+=ta-sPrTb;   /* (the GPU path's vertices) */
+            if(extra){sRowsIdx=sGpuIdx[slot];sRowsIdxN=sGpuPathIdxN;}
+            sRowsTicks=0;
+            normalize_depth(verts,count,extra,exact?(scene->swap_param&~2u):scene->swap_param,
+                            scene->screen_height,1,0);
+            tb=svcGetSystemTick();
+            sPrepDepthPart[1]+=sRowsTicks;          /* (the taller view's fog cap: ds_rows_farthest) */
+            sPrepDepthPart[2]+=tb-ta-sRowsTicks;    /* (the depths spread) */
+            sRowsIdx=NULL;
+            sDepthMapExact=0;
+            if(extra)pica_flush(verts+count,(u32)(extra*sizeof(*verts)));
+            tc=svcGetSystemTick();
+            sPrepDepthPart[3]+=tc-tb;               /* (the GPU path's vertices flushed) */
+        }
     }
     sPrTn=svcGetSystemTick();
 
