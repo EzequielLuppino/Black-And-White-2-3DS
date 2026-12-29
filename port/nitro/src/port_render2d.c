@@ -5409,6 +5409,10 @@ static void BlendLineOver(const BlendLineState *b, u16 *row, const u8 *enableLin
  * lines; and [5] the drawings counted) */
 int NitroPort_Render2DStageOn;
 uint64_t NitroPort_Render2DStage[8];   /* (6: each line's start, its marks; 7: its end, the backdrop) */
+/* (the setup by part: the palettes, the BGs' decisions, the sign's and a GPU
+ * BG's and the 3D's, the sprites' sort and art, the rest; 5-9 the decisions'
+ * own: splits, the pictures' look-up, band fills, tall edges, tall windows) */
+uint64_t NitroPort_Render2DSetupPart[10];
 #define STAGE_T0(v) uint64_t v = (e->isA && NitroPort_Render2DStageOn) ? ClockNow() : 0
 #define STAGE_ADD(k, v) \
     do { \
@@ -5532,6 +5536,17 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
     int y, x, bg, p;
 
     STAGE_T0(stSetup);
+    /* (and the setup by part: the palettes; the BGs' decisions; the sign's,
+     * a GPU BG's and the 3D's; the sprites' sort and art; the rest) */
+    uint64_t setupAt = stSetup;
+#define SETUP_PART(k)                                                        \
+    do {                                                                     \
+        if (setupAt) {                                                       \
+            uint64_t now_ = ClockNow();                                      \
+            NitroPort_Render2DSetupPart[k] += now_ - setupAt;                \
+            setupAt = now_;                                                  \
+        }                                                                    \
+    } while (0)
     if (eva > 16) {
         eva = 16;
     }
@@ -5543,6 +5558,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
     }
     FindExtPalettes(e);
     MakePalettes(e);
+    SETUP_PART(0);
     for (bg = 0; bg < 4; bg++) {
         bgcnt[bg] = Rd16(io, 8 + bg * 2);
         kind[bg] = (dispcnt & (0x100u << bg)) ? BgKind(e, bg, dispcnt) : BG_NONE;
@@ -5577,12 +5593,18 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
             /* (a tall field: no pictures split, no hand-drawn ones: those
              * are the DS's lines' at the wider screen's 320) */
             DecideSplits(e, kind, bgcnt, dispcnt);
+            SETUP_PART(5);
             LookUpArt(e, kind, bgcnt, dispcnt);
+            SETUP_PART(6);
         }
         DecideBandFills(e, kind, bgcnt, dispcnt);
+        SETUP_PART(7);
         DecideTallEdges(e, kind, bgcnt, dispcnt);
+        SETUP_PART(8);
         DecideTallWindows(e, kind);
+        SETUP_PART(9);
     }
+    SETUP_PART(1);
     if (split != NULL) {
         split->has3d = e->isA && kind[0] == BG_3D;
         split->prio3d = bgcnt[0] & 3;
@@ -5689,6 +5711,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
         gx3dAlpha = gx3dPixels != NULL ? NitroPort_Gx3dImageAlpha(gx3dPixels) : NULL;
         gx3dTranslucent = gx3dAlpha != NULL && NitroPort_Gx3dImageTranslucent(gx3dPixels);
     }
+    SETUP_PART(2);
     objFrame->blends = 0;
     objFrame->artCount = 0;
     if (dispcnt & 0x1000) {
@@ -5699,6 +5722,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
     } else {
         objFrame->count = 0;
     }
+    SETUP_PART(3);
     /* The sprites the compositor draws itself (NitroRender2DSplit.gpuObjs):
      * left out, when they can be. */
     if (split != NULL && GpuObjsLeaveOut(e, objFrame, dispcnt, split)) {
@@ -5788,6 +5812,7 @@ static inline __attribute__((always_inline)) void DrawEngineT(Engine *e, u16 *ou
         }
     }
 
+    SETUP_PART(4);
     STAGE_ADD(0, stSetup);
     if (stSetup) {
         NitroPort_Render2DStage[5]++;

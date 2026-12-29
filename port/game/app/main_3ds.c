@@ -1224,12 +1224,16 @@ static void Probe_Log(unsigned frames)
 
         {
             extern uint64_t NitroPort_Render2DStage[8];
-            static const char *const kStage[5] = {"setup", "sprites", "front of the 3D", "blends", "lines"};
-            char st[200];
+            static const char *const kStage[8] = {"setup", "sprites", "front of the 3D", "blends", "lines",
+                                                  "", "lines' starts", "lines' ends"};
+            char st[260];
             size_t at = 0;
             int k;
 
-            for (k = 0; k < 5; k++) {
+            for (k = 0; k < 8; k++) {
+                if (k == 5) {
+                    continue;   /* (the count) */
+                }
                 at += (size_t)snprintf(st + at, sizeof(st) - at, ", %s %lu", kStage[k],
                                        (unsigned long)(NitroPort_Render2DStage[k] / (SYSCLOCK_ARM11 / 1000000)));
                 NitroPort_Render2DStage[k] = 0;
@@ -1246,6 +1250,27 @@ static void Probe_Log(unsigned frames)
                           NitroPort_Render2DEvyFast(),
                           NitroPort_Render2DObjLinesA(), st, (unsigned long)Pad_GameFrames());
             NitroPort_Render2DStage[5] = 0;
+            {
+                extern uint64_t NitroPort_Render2DSetupPart[10];
+                const u64 us = SYSCLOCK_ARM11 / 1000000;
+
+                NitroPort_Log("[2dstage] engine A's BGs' decisions, us in all: splits %lu, the pictures' look-up %lu, "
+                              "band fills %lu, tall edges %lu, tall windows %lu",
+                              (unsigned long)(NitroPort_Render2DSetupPart[5] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[6] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[7] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[8] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[9] / us));
+
+                NitroPort_Log("[2dstage] engine A's setup, us in all: palettes %lu, the BGs' decisions %lu, "
+                              "the sign's and a GPU BG's and the 3D's %lu, the sprites' sort and art %lu, the rest %lu",
+                              (unsigned long)(NitroPort_Render2DSetupPart[0] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[1] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[2] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[3] / us),
+                              (unsigned long)(NitroPort_Render2DSetupPart[4] / us));
+                memset(NitroPort_Render2DSetupPart, 0, sizeof(NitroPort_Render2DSetupPart));
+            }
         }
         NitroPort_Log("[probe] 2D drawn in %u frames: A %u for registers, %u for VRAM; B %u, %u (%u in part); 3D drawn %u",
                       frames, regA, vramA, regB, vramB, NitroPort_Render2DPartial[1], sGpuDraws);
@@ -5483,12 +5508,14 @@ void NitroPort_OnFrame(void)
             }
             if (on2d && ((down && !wasDown2d) || (atFrame != 0 && sFrame >= atFrame)) && stopAt == 0) {
                 atFrame = 0;
-                static const size_t kBytes[] = { 12u << 20, 8u << 20, 4u << 20 };
+                /* (2 and 1 MB too: an Old 3DS's debug build with the network
+                 * console has no 4 MB to spare, 2026-12-29) */
+                static const size_t kBytes[] = { 12u << 20, 8u << 20, 4u << 20, 2u << 20, 1u << 20 };
                 unsigned i;
 
-                for (i = 0; i < 3 && !NitroPort_Render2DRecStart(kBytes[i]); i++) {
+                for (i = 0; i < 5 && !NitroPort_Render2DRecStart(kBytes[i]); i++) {
                 }
-                if (i < 3) {
+                if (i < 5) {
                     startedAt = sFrame;
                     stopAt = sFrame + 240u;
                     NitroPort_Log("[2drec] recording from frame %lu (%u MB)", sFrame, (unsigned)(kBytes[i] >> 20));
@@ -8170,7 +8197,8 @@ int main(int argc, char **argv)
     {
         extern int NitroPort_Render2DStageOn;
 
-        NitroPort_Render2DStageOn = !Lean();
+        /* (PORT_2D_STAGE=1: on with PORT_LEAN too) */
+        NitroPort_Render2DStageOn = !Lean() || (getenv("PORT_2D_STAGE") != NULL && atoi(getenv("PORT_2D_STAGE")) != 0);
     }
 #endif
     /* (core 1's share asked for before the geometry's threads, not when
