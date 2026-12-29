@@ -142,6 +142,87 @@ extern u8 __C3D_Context[];   /* (its first member: citro3d's gxCmdQueue_s; its f
 static int sRawDrawOk;               /* (the scene's batch loop) */
 static volatile int sRawDrawOn=1;
 static u32 sRawDraws;
+/* (the [gpuprep] draws line: every draw, those the raw path refused for
+ * sRawDrawOk (the last batch, a recording) and for citro3d's dirty flags,
+ * and each flag's count among those) */
+static u32 sDrawsAll,sRawRefused[2],sRawDirtyBit[32];
+/* (and their times: citro3d's draws, the raw ones; the batch loop's
+ * textures and states) */
+static u64 sDrawT[2],sLoopTexT,sLoopStateT;
+/* (the batch loops' fragment state and texture unit 0, written here
+ * rather than by citro3d: its setters still called, so its context stays
+ * what it would be, then only the registers changed put out and its dirty
+ * bit cleared, so the draw after can take the raw path. Each such bit sent
+ * citro3d's whole update with the draw, ~22 us a draw against ~5 raw,
+ * 2026-12-29. Its context's offsets are the SDK's libcitro3d's, checked
+ * once at the first use; PORT_DIRECT_STATE=0 (debug builds): citro3d's.) */
+extern void C3Di_SetTex(int unit,C3D_Tex *tex);
+#define C3DCTX_U32(off) (*(u32*)(void*)(__C3D_Context+(off)))
+enum{CTX_FLAGS=0x20,CTX_FRAGOP=0xd8,CTX_ALPHATEST=0xf0,CTX_DEPTHTEST=0xfc,CTX_ALPHABLEND=0x104,
+     CTX_TEXCONFIG=0x110,CTX_TEXSHADOW=0x114,CTX_TEX0=0x118};
+#define C3DIF_EFFECT (1u<<4)
+#define C3DIF_TEXSTATUS (1u<<14)
+#define C3DIF_TEXALL (7u<<23)
+static int sDirStateOn=-1;
+static u32 sDirectFx,sDirectTex;
+static int direct_on(void)
+{
+    if(sDirStateOn<0){
+        const char *v=getenv("PORT_DIRECT_STATE");
+        int ok;
+        u32 keep=C3DCTX_U32(CTX_ALPHATEST),flags=C3DCTX_U32(CTX_FLAGS);
+        /* (the alpha test's word where it's expected) */
+        C3D_AlphaTest(true,GPU_GREATER,0x5A);
+        ok=C3DCTX_U32(CTX_ALPHATEST)==(1u|((u32)GPU_GREATER<<4)|(0x5Au<<8)) &&
+           C3DCTX_U32(CTX_FLAGS)==(flags|C3DIF_EFFECT);
+        C3DCTX_U32(CTX_ALPHATEST)=keep;
+        C3DCTX_U32(CTX_FLAGS)=flags|C3DIF_EFFECT;   /* (all of it put out again, to be safe) */
+        sDirStateOn=ok && !(v!=NULL && atoi(v)==0);
+        NitroPort_Log("[gpuprep] the batches' state written directly: %s%s",sDirStateOn?"yes":"no",
+                      !ok?" (citro3d's context isn't as expected)":v!=NULL && atoi(v)==0?" (PORT_DIRECT_STATE=0)":"");
+    }
+    return sDirStateOn;
+}
+/* (after a citro3d effect setter, ok: its bit was clear before it) The
+ * tests' four words (alpha, stencil, stencil op, depth and masks), with the
+ * depth's copy for the gas mode, or the blend and the colour operation. */
+static void direct_fx(int ok,int blend)
+{
+    if(!ok)return;
+    C3DCTX_U32(CTX_FLAGS)&=~C3DIF_EFFECT;
+    if(blend){
+        GPUCMD_AddWrite(GPUREG_BLEND_FUNC,C3DCTX_U32(CTX_ALPHABLEND));
+        GPUCMD_AddMaskedWrite(GPUREG_COLOR_OPERATION,7,C3DCTX_U32(CTX_FRAGOP));
+    }else{
+        u32 dt=C3DCTX_U32(CTX_DEPTHTEST);
+        GPUCMD_AddIncrementalWrites(GPUREG_FRAGOP_ALPHA_TEST,(u32*)(void*)(__C3D_Context+CTX_ALPHATEST),4);
+        GPUCMD_AddMaskedWrite(GPUREG_GAS_DELTAZ_DEPTH,0x8,((0xAF02u>>((dt>>3)&14u))<<24)&0x3000000u);
+    }
+    sDirectFx++;
+}
+static int direct_fx_ok(void)
+{
+    return direct_on() && !(C3DCTX_U32(CTX_FLAGS)&C3DIF_EFFECT);
+}
+/* (C3D_TexBind(0,tex) and what citro3d's update does for it) */
+static void direct_tex_bind(C3D_Tex *tex)
+{
+    int ok=direct_on() && !(C3DCTX_U32(CTX_FLAGS)&(C3DIF_TEXALL|C3DIF_TEXSTATUS));
+    C3D_TexBind(0,tex);
+    if(ok && (C3DCTX_U32(CTX_FLAGS)&C3DIF_TEXALL)==(1u<<23) && C3DCTX_U32(CTX_TEX0)==(u32)tex){
+        u32 units=0,cfg;
+        int i;
+        C3Di_SetTex(0,tex);
+        for(i=0;i<3;i++)if(C3DCTX_U32(CTX_TEX0+4*i))units|=1u<<i;
+        cfg=(C3DCTX_U32(CTX_TEXCONFIG)&~7u)|units|0x10000u;
+        GPUCMD_AddMaskedWrite(GPUREG_TEXUNIT_CONFIG,0xB,cfg);
+        GPUCMD_AddMaskedWrite(GPUREG_TEXUNIT_CONFIG,0x4,0x10000u);   /* (the texture cache cleared) */
+        C3DCTX_U32(CTX_TEXCONFIG)=cfg&~0x10000u;
+        GPUCMD_AddWrite(GPUREG_TEXUNIT0_SHADOW,C3DCTX_U32(CTX_TEXSHADOW));
+        C3DCTX_U32(CTX_FLAGS)&=~C3DIF_TEXALL;
+        sDirectTex++;
+    }
+}
 void NitroPort_PicaSetRawDraw(int on)
 {
     __atomic_store_n(&sRawDrawOn,on!=0,__ATOMIC_RELAXED);
@@ -167,6 +248,15 @@ static void draw_arrays(int first,int count)
          * which goes over every uniform each time (~7 us a draw, a millisecond
          * a scene, 2026-11-28). "rawdraw 0", a debug command: citro3d's. */
         u32 *flags=(u32*)(void*)(__C3D_Context+32);
+        sDrawsAll++;
+        if(!sRawDrawOk)sRawRefused[0]++;
+        else if(*flags&~3u){
+            /* (which of citro3d's dirty flags kept it off the raw path) */
+            u32 f=*flags&~3u;
+            int k;
+            sRawRefused[1]++;
+            for(k=2;k<32;k++)if(f&(1u<<k))sRawDirtyBit[k]++;
+        }
         if(sRawDrawOk && __atomic_load_n(&sRawDrawOn,__ATOMIC_RELAXED) && !(*flags&~3u) &&
            gpuCmdBufSize-gpuCmdBufOffset>32u && !(gpuCmdBufOffset&1u)){
             u32 w[22]={GPU_TRIANGLES,0x0002025eu,1u,0x000f025fu,0x80000000u,0x000f0227u,(u32)count,0x000f0228u,
@@ -175,7 +265,11 @@ static void draw_arrays(int first,int count)
             GPUCMD_AddRawCommands(w,22u);
             *flags|=2u;
             sRawDraws++;
-        }else C3D_DrawArrays(GPU_TRIANGLES,first,count);
+            sDrawT[1]+=svcGetSystemTick()-t0;
+        }else{
+            C3D_DrawArrays(GPU_TRIANGLES,first,count);
+            sDrawT[0]+=svcGetSystemTick()-t0;
+        }
         sBatchDraw+=svcGetSystemTick()-t0;
     }
 }
@@ -1152,7 +1246,7 @@ static void bind_tex(C3D_Tex *tex)
     if(sBoundTexKnown && tex==sBoundTex)return;
     if(sGpuExp==3 && sBoundTexKnown)return;   /* ("gpuexp 3": the first texture for all) */
     sProfBinds++;
-    C3D_TexBind(0,tex);
+    direct_tex_bind(tex);
     sBoundTex=tex;
     sBoundTexKnown=1;
 }
@@ -3134,6 +3228,34 @@ static void gpu_time_note(int kind)
                               (unsigned long)NitroPort_PicaGpvStats[2],
                               (unsigned long)(NitroPort_PicaGpvStats[3]/(SYSCLOCK_ARM11/1000000)));
                 memset(NitroPort_PicaGpvStats,0,sizeof(NitroPort_PicaGpvStats));
+            }
+            if(sDrawsAll){
+                char bits[256];
+                size_t at=0;
+                int k;
+                bits[0]=0;
+                for(k=2;k<32;k++)if(sRawDirtyBit[k] && at<sizeof(bits)-16)
+                    at+=(size_t)snprintf(bits+at,sizeof(bits)-at," %d:%lu",k,(unsigned long)sRawDirtyBit[k]);
+                NitroPort_Log("[gpuprep] draws %lu: raw %lu, refused %lu (the last batch or a recording) and %lu "
+                              "(citro3d's state dirty; its flag bits:%s); written directly: fragment state %lu, "
+                              "texture binds %lu",
+                              (unsigned long)sDrawsAll,(unsigned long)sRawDraws,(unsigned long)sRawRefused[0],
+                              (unsigned long)sRawRefused[1],bits,(unsigned long)sDirectFx,(unsigned long)sDirectTex);
+                sDirectFx=sDirectTex=0;
+                {
+                    const u64 us=SYSCLOCK_ARM11/1000000;
+                    u32 nc=sDrawsAll-sRawDraws;
+                    NitroPort_Log("[gpuprep] the draws' time: citro3d's %lu us each (%lu us a scene), the raw %lu us each; "
+                                  "the batch loop's textures %lu us a scene, its states %lu",
+                                  (unsigned long)(nc?sDrawT[0]/nc/us:0),
+                                  (unsigned long)(sPrepSetupN?sDrawT[0]/sPrepSetupN/us:0),
+                                  (unsigned long)(sRawDraws?sDrawT[1]/sRawDraws/us:0),
+                                  (unsigned long)(sPrepSetupN?sLoopTexT/sPrepSetupN/us:0),
+                                  (unsigned long)(sPrepSetupN?sLoopStateT/sPrepSetupN/us:0));
+                    sDrawT[0]=sDrawT[1]=sLoopTexT=sLoopStateT=0;
+                }
+                sDrawsAll=sRawDraws=0;sRawRefused[0]=sRawRefused[1]=0;
+                memset(sRawDirtyBit,0,sizeof(sRawDirtyBit));
             }
             if(sPrepSetupN)NitroPort_Log("[gpuprep] the setup's us a scene (%u): before the textures %lu, the textures %lu, "
                                          "the frame's begin %lu, its building to the flush %lu; the batches and edges %lu",
@@ -5714,28 +5836,28 @@ static int fx_same(int *last,int *set,const int *v,int n)
 static void fx_stencil_test(bool en,GPU_TESTFUNC f,int ref,int mask,int wmask)
 {
     const int v[5]={en,(int)f,ref,mask,wmask};
-    if(!fx_same(sFx.st,&sFx.stSet,v,5))C3D_StencilTest(en,f,ref,mask,wmask);
+    if(!fx_same(sFx.st,&sFx.stSet,v,5)){int ok=sFx.on && direct_fx_ok();C3D_StencilTest(en,f,ref,mask,wmask);direct_fx(ok,0);}
 }
 static void fx_stencil_op(GPU_STENCILOP a,GPU_STENCILOP b,GPU_STENCILOP c)
 {
     const int v[3]={(int)a,(int)b,(int)c};
-    if(!fx_same(sFx.sop,&sFx.sopSet,v,3))C3D_StencilOp(a,b,c);
+    if(!fx_same(sFx.sop,&sFx.sopSet,v,3)){int ok=sFx.on && direct_fx_ok();C3D_StencilOp(a,b,c);direct_fx(ok,0);}
 }
 static void fx_alpha_test(bool en,GPU_TESTFUNC f,int ref)
 {
     const int v[3]={en,(int)f,ref};
-    if(!fx_same(sFx.at,&sFx.atSet,v,3))C3D_AlphaTest(en,f,ref);
+    if(!fx_same(sFx.at,&sFx.atSet,v,3)){int ok=sFx.on && direct_fx_ok();C3D_AlphaTest(en,f,ref);direct_fx(ok,0);}
 }
 static void fx_alpha_blend(GPU_BLENDEQUATION ce,GPU_BLENDEQUATION ae,GPU_BLENDFACTOR cs,GPU_BLENDFACTOR cd,
                            GPU_BLENDFACTOR as,GPU_BLENDFACTOR ad)
 {
     const int v[6]={(int)ce,(int)ae,(int)cs,(int)cd,(int)as,(int)ad};
-    if(!fx_same(sFx.bl,&sFx.blSet,v,6))C3D_AlphaBlend(ce,ae,cs,cd,as,ad);
+    if(!fx_same(sFx.bl,&sFx.blSet,v,6)){int ok=sFx.on && direct_fx_ok();C3D_AlphaBlend(ce,ae,cs,cd,as,ad);direct_fx(ok,1);}
 }
 static void fx_depth_test(bool en,GPU_TESTFUNC f,GPU_WRITEMASK m)
 {
     const int v[3]={en,(int)f,(int)m};
-    if(!fx_same(sFx.dt,&sFx.dtSet,v,3))C3D_DepthTest(en,f,m);
+    if(!fx_same(sFx.dt,&sFx.dtSet,v,3)){int ok=sFx.on && direct_fx_ok();C3D_DepthTest(en,f,m);direct_fx(ok,0);}
 }
 /* (stage 0 built apart and handed to citro3d only when it differs:
  * C3D_GetTexEnv marks the stage changed by itself) */
@@ -6817,6 +6939,8 @@ prepared:
         bt2=svcGetSystemTick();
         sBatchTex+=bt1-bt0;
         sBatchState+=bt2-bt1;
+        sLoopTexT+=bt1-bt0;
+        sLoopStateT+=bt2-bt1;
         if(!room_for_draw()){
             if(pre && eye==0 && !preOpened){b=nbatches-1;continue;}   /* (the frame begun, the rest left out) */
             break;

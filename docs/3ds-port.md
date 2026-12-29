@@ -2899,3 +2899,17 @@ out one time in ~256 (`port/tools/texhash_test.c` found it: every texel and pale
 change; it does now, as the old one did). The rest of the pass is reading the textures (cold); not hashing
 them needs knowing what the game wrote, and some of it writes VRAM straight (`fld3d_ci.c`, the map change's
 clears), past the SDK's GX_LoadTex: not done.
+
+**The batches' draws on the raw path (2026-12-29).** A `[gpuprep] draws` line counts each draw: the raw path
+(citro3d's draw commands alone) took 0-114 of 5,000-8,500, the rest refused for citro3d's dirty flags, bit 4
+(the effect: stencil, blend, alpha and depth tests, ~75% of draws) and 23 (texture unit 0, ~60%; bit 26, the
+combiner's stage 0, ~2%). Timed: citro3d's draw ~22 us, the raw ~4; 0.9-1.8 ms a scene of the 2-4 ms batch
+loop. The batch loop's setters (`fx_*`, `bind_tex`) still call citro3d's, so its context stays as it would be,
+then put out only the registers changed (the tests' four words and the gas mode's depth copy, or the blend and
+colour operation; for the texture, `C3Di_SetTex` and the unit config with the cache cleared, as citro3d's
+update does) and clear the bit. The context's offsets are the SDK libcitro3d's (`effect` at 0xd8, `texConfig`
+0x110, `tex[]` 0x118), checked once at the first use (`[gpuprep] the batches' state written directly: yes`;
+off if not as expected). The console, lean, one session: raw draws ~92%, citro3d's draws 60-95 us a scene
+against 0.8-1.6 ms, the batches and edges 1.4-3.1 ms against 1.9-3.8; stutters 3.6 a second against 4.5, game
+frames over 50 ms 2.4% against 4.4%; no visual bugs (the user). `PORT_DIRECT_STATE=0` (debug builds):
+citro3d's.
