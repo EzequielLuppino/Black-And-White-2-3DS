@@ -17,6 +17,12 @@ NNS_SRCS := $(shell find $(NNS_SRC) -name '*.c' | sort)
 NNS_OBJS := $(patsubst $(ROOT)/%.c,$(OUT)/obj/%.o,$(NNS_SRCS))
 
 CFLAGS := $(PORT_CFLAGS) $(PORT_INCLUDES)
+# PORT_PROF=1: the 3D's sources hooked for main_3ds.c's sampler too, so the
+# game's draws (NNS_G3dDraw and the rest) are split by function rather than
+# counted to the game's caller (a profiling build only; a clean build)
+ifeq ($(PORT_PROF),1)
+$(OUT)/obj/lib/nnsys/src/g3d/%.o: CFLAGS += -finstrument-functions
+endif
 
 .PHONY: all lib clean
 

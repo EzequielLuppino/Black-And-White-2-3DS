@@ -2959,3 +2959,14 @@ reads (the registers to 0x400 and engine B's block, its own half of the palettes
 The scripted walk: copies 44 us, maps 141, tiles ~200-240; the take ~0.44 ms; the frame hook's 2D ~1.9 ms a
 field frame (2.56 before the BGs' hash was kept). The replay's pictures and redraws as before; nothing wrong on
 either screen (the user, watching a playback).
+
+**The game thread's GX intake (2026-12-29).** With the SDK's 3D sources instrumented in profiling builds too
+(`port/nnsys/Makefile`, `PORT_PROF=1`), over half of the game thread's samples in the field were its GX
+intake: `NNS_G3dGeBufferOP_N` 29%, `NNS_G3dGeSendDL` 24% (the port's FIFO code under them). The replay's
+threaded profile of a field scene: the game thread's side ~630 K instructions (`fifo_words` with the packets'
+scan, the ring's copy and the draw groups' hash ~330 K; single commands' decode and ring entries ~130 K; the
+shadow's matrices and box tests ~120 K). The port's `NNS_G3dGeBufferOP_N` now sends a command and its parameters
+in one FIFO call (it sent the command word alone, then the parameters: the word-by-word decoder and a ring
+entry a command), and the hash's loop takes four words a turn (the same hash): ~547 K, the same scenes in all 42
+replays (`GX3D_REPLAY_MERGE1` merges a word alone with the FIFO record after it, as the port now sends them).
+On the console (four scripted walks, alternating): within the walks' noise.

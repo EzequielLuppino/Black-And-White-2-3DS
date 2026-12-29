@@ -3599,8 +3599,19 @@ static inline uint32_t packet_hash_slot(uint32_t pos)
 static void packet_hash_copy(uint32_t pos,const uint32_t *words,uint32_t count,uint32_t *out)
 {
     PacketHash *e=&sPacketHash[packet_hash_slot(pos)];
-    uint32_t h1=2166136261u^count,h2=0x9E3779B9u+count,i;
-    for(i=0;i<count;i++){
+    uint32_t h1=2166136261u^count,h2=0x9E3779B9u+count,i=0;
+    /* (four words a turn: the same hash, a third of the loop's own
+     * instructions gone; the game's thread copies every packet through
+     * here, ~160K instructions a field scene, 2026-12-29) */
+    for(;i+4u<=count;i+=4u){
+        uint32_t w0=words[i],w1=words[i+1u],w2=words[i+2u],w3=words[i+3u];
+        out[i]=w0;out[i+1u]=w1;out[i+2u]=w2;out[i+3u]=w3;
+        h1=(h1^w0)*16777619u;h2=(h2+w0)*0x9E3779B1u;
+        h1=(h1^w1)*16777619u;h2=(h2+w1)*0x9E3779B1u;
+        h1=(h1^w2)*16777619u;h2=(h2+w2)*0x9E3779B1u;
+        h1=(h1^w3)*16777619u;h2=(h2+w3)*0x9E3779B1u;
+    }
+    for(;i<count;i++){
         uint32_t w=words[i];
         out[i]=w;
         h1=(h1^w)*16777619u;

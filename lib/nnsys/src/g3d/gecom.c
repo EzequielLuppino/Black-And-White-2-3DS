@@ -137,6 +137,28 @@ void NNS_G3dGeSendDL(const void *list, u32 size) {
 // Sends a geometry command and its parameters: into the buffer if the DMA is going and they fit, or else to the FIFO
 // after what is before them
 void NNS_G3dGeBufferOP_N(u32 op, const u32 *args, u32 num) {
+#if defined(SDK_PORT_3DS)
+    /* The command and its parameters to the port's FIFO in one call (a
+     * command word as it was, its parameters after it), after what the
+     * buffer holds: there is no DMA (NNS_G3dGeSendDL). The command word
+     * alone, then its parameters, went through the port's decoder word by
+     * word and into the geometry thread's ring a command at a time: ~13% of
+     * the game thread's GX work in a field scene, 2026-12-29. */
+    if (num <= 32) {
+        u32 packet[1 + 32];
+        u32 i;
+
+        if (NNS_G3dGeBuffer != NULL && NNS_G3dGeBuffer->idx != 0) {
+            NNS_G3dGeFlushBuffer();
+        }
+        packet[0] = op;   /* (as the FIFO took it: it may pack several commands) */
+        for (i = 0; i < num; i++) {
+            packet[1 + i] = args[i];
+        }
+        NitroPort_GxFifoWords((const uint32_t *)(const void *)packet, 1 + num);
+        return;
+    }
+#endif
     if (NNS_G3dGeBuffer != NULL) {
         if (NNS_G3dFlagGXDmaAsync && NNS_G3dGeBuffer->idx + 1 + num <= NNS_G3D_SIZE_COMBUFFER) {
             NNS_G3dGeBuffer->data[NNS_G3dGeBuffer->idx++] = op;

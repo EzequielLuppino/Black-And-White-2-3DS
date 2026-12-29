@@ -235,6 +235,25 @@ static void replay(const uint32_t *rec, size_t words, int loops, int threaded)
             }
             switch (type) {
             case 1:
+#ifdef GX3D_REPLAY_MERGE1
+                /* (a word alone followed by more FIFO words, as
+                 * NNS_G3dGeBufferOP_N sends a command and then its
+                 * parameters: one call, as the port's gecom.c can make it;
+                 * the FIFO is a stream, the same commands) */
+                if (count == 1 && i + 3 + count <= words && rec[i + 3] == 1u) {
+                    static uint32_t merged[1 + 4096];
+                    uint32_t n2 = rec[i + 4];
+
+                    if (n2 <= 4096u && i + 3 + 2 + n2 <= words) {
+                        merged[0] = w[0];
+                        memcpy(&merged[1], &rec[i + 5], n2 * 4u);
+                        NitroPort_GxFifoWords(merged, 1u + n2);
+                        i += 2 + count;
+                        count = n2;   /* (the next record taken too) */
+                        break;
+                    }
+                }
+#endif
                 NitroPort_GxFifoWords(w, count);
                 break;
             case 3:
