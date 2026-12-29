@@ -31,6 +31,8 @@ for f in sys.argv[1:]:
             for k,x in enumerate(m.group(1).split()): c[k]+=int(x)
             for k,x in enumerate(m.group(2).split()): g[k]+=int(x)
     print(f, "(%.0f s of field)"%(T/1000))
+    if not T:
+        print("  no field windows"); continue
     if fine:
         e3=[k*VB for k in range(13)]
         st=sum(c[4:]); tot=sum(c)

@@ -2937,3 +2937,14 @@ Console tests now run without anyone at the console, on one recorded walk:
 
 The recorded walk is followed exactly: its 613 archive opens in the same order in every playback. The same
 build in four playbacks: 4.1, 4.1, 3.8, 3.8 stutters a second (hand walks varied ~15%).
+
+**The 2D's change checks, by part, and the BGs' hash kept (2026-12-29).** `[2dsplit]` lines now time both
+engines' checks by part, and engine A's shown-VRAM hash by part. A field frame on the Old 3DS: engine A's check
+~0.75 ms of core 0, of it ~0.38 ms the shown VRAM's hash, ~0.35 of that the BGs' (`BgKeyT`: every entry of
+each shown map, then the tiles they use); engine B's ~0.9 ms of core 1's. From a taken state, `BgKeyT` reads
+the take's shadow (`sMapShadowA/B`), which counts the takes that changed it (`sTakeGen`, with
+`NitroPort_Render2DFast`): with the same count, registers and BG palette, the BGs' part is kept (not with
+extended palettes, VRAM the take doesn't copy). The scripted walk: the BGs' part 345 -> 22 us a frame (kept 812
+times, worked out 106), engine A's check 720 -> 396 us, B's 882 -> 337; the frame hook's 2D 2.56 -> 2.27 ms; the
+replay's pictures as the console's (the older recordings' one differing each, as before); nothing stale on
+either screen (the user, watching a playback).

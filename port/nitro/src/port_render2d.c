@@ -9076,6 +9076,9 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
 /* (the display thread's alone: the BGs left out of ShownVramSignatureT,
  * EngineObjVramSignature) */
 static int sVramNoBgs;
+/* (the BGs' part of ShownVramSignatureT kept and worked out, each engine:
+ * the [2dsplit] line) */
+unsigned NitroPort_Render2DBgsKept[2], NitroPort_Render2DBgsHashed[2];
 /* (a diagnosis: engine A's VRAM checks' time this frame, the [slow] lines;
  * main_3ds.c clears it each frame) */
 uint64_t NitroPort_Render2DVramFrame;
@@ -9154,24 +9157,65 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
     e->bgMask = e->isA ? 0x7FFFF : 0x1FFFF;
     FindExtPalettes(e);
     VRAM_PART_START(1);
-    for (bg = 0; bg < 4; bg++) {
-        u16 bgcnt = Rd16(io, 8 + bg * 2);
-        int kind;
+    {
+        /* (the BGs' part kept while nothing it reads changed: from a taken
+         * state, BgKeyT reads the maps and their tiles in the take's shadow,
+         * which counts each take that changed it (sTakeGen, with
+         * NitroPort_Render2DFast); the same registers, BG palette and count:
+         * the same part. Not with extended palettes (VRAM the take doesn't
+         * copy). Each map's entries hashed again every frame were ~0.35 ms
+         * of engine A's ~0.8 ms check, on the game's core, 2026-12-29) */
+        static struct {
+            int valid, bitmap;
+            u32 gen, dispcnt;
+            u8 bgcnt[8];
+            u8 pltt[0x200];
+            u64 h;
+        } kept[2];
+        int ei = engine ? 1 : 0;
+        int keep = snapshot && NitroPort_Render2DFast && !sVramNoBgs && !(dispcnt & 0x40000000u);
+        u32 gen = __atomic_load_n(&sTakeGen[ei], __ATOMIC_ACQUIRE);
 
-        if (!(dispcnt & (0x100u << bg))) {
-            continue;
+        if (!NitroPort_Render2DFast) {
+            kept[ei].valid = 0;   /* (the take not counting: what was kept is no longer known) */
         }
-        kind = BgKind(e, bg, dispcnt);
-        if (sVramNoBgs && kind != BG_3D && kind != BG_NONE) {
-            continue;   /* (the BGs left out: BgDirtyLines has them) */
-        }
-        if (kind == BG_TEXT || kind == BG_AFFINE || (kind == BG_EXTENDED && !(bgcnt & 0x80))) {
-            u64 key = BgKeyT(e, bg, kind, bgcnt, dispcnt, 1);
+        if (keep && kept[ei].valid && kept[ei].gen == gen && kept[ei].dispcnt == dispcnt &&
+            memcmp(kept[ei].bgcnt, io + 8, sizeof(kept[ei].bgcnt)) == 0 &&
+            memcmp(kept[ei].pltt, e->bgPltt, sizeof(kept[ei].pltt)) == 0) {
+            h = kept[ei].h;
+            bitmap = kept[ei].bitmap;
+            NitroPort_Render2DBgsKept[ei]++;
+        } else {
+            for (bg = 0; bg < 4; bg++) {
+                u16 bgcnt = Rd16(io, 8 + bg * 2);
+                int kind;
 
-            h = QuickAdd(QuickAdd(h, (u32)bg), (u32)key);
-            h = QuickAdd(h, (u32)(key >> 32));
-        } else if (kind != BG_3D && kind != BG_NONE) {
-            bitmap = 1;
+                if (!(dispcnt & (0x100u << bg))) {
+                    continue;
+                }
+                kind = BgKind(e, bg, dispcnt);
+                if (sVramNoBgs && kind != BG_3D && kind != BG_NONE) {
+                    continue;   /* (the BGs left out: BgDirtyLines has them) */
+                }
+                if (kind == BG_TEXT || kind == BG_AFFINE || (kind == BG_EXTENDED && !(bgcnt & 0x80))) {
+                    u64 key = BgKeyT(e, bg, kind, bgcnt, dispcnt, 1);
+
+                    h = QuickAdd(QuickAdd(h, (u32)bg), (u32)key);
+                    h = QuickAdd(h, (u32)(key >> 32));
+                } else if (kind != BG_3D && kind != BG_NONE) {
+                    bitmap = 1;
+                }
+            }
+            if (keep) {
+                kept[ei].valid = 1;
+                kept[ei].gen = gen;
+                kept[ei].dispcnt = dispcnt;
+                memcpy(kept[ei].bgcnt, io + 8, sizeof(kept[ei].bgcnt));
+                memcpy(kept[ei].pltt, e->bgPltt, sizeof(kept[ei].pltt));
+                kept[ei].h = h;
+                kept[ei].bitmap = bitmap;
+            }
+            NitroPort_Render2DBgsHashed[ei]++;
         }
     }
     VRAM_PART_END(1);
@@ -9991,13 +10035,17 @@ int NitroPort_Render2DSplitIfChanged(int engine, u16 *under, NitroRender2DSplit 
  * parts, clock ticks: CHECK_PART(k) adds the time since the last one */
 uint64_t NitroPort_Render2DCheckPart[8];
 int NitroPort_Render2DCheckPartOn;   /* (on while PORT_2D_BENCH plays) */
+/* (both engines' always, for the [2dsplit] lines: engine A's check ~0.8 ms
+ * of core 0 a field frame, B's ~0.9 of core 1's, 2026-12-29) */
+uint64_t NitroPort_Render2DCheckPartE[2][8];
 #define CHECK_PART(k)                                                                    \
     do {                                                                                 \
+        uint64_t now_ = ClockNow();                                                      \
+        __atomic_fetch_add(&NitroPort_Render2DCheckPartE[e][k], now_ - partAt, __ATOMIC_RELAXED); \
         if (e == 0 && NitroPort_Render2DCheckPartOn) {                                   \
-            uint64_t now_ = ClockNow();                                                  \
             NitroPort_Render2DCheckPart[k] += now_ - partAt;                             \
-            partAt = now_;                                                               \
         }                                                                                \
+        partAt = now_;                                                                   \
     } while (0)
 
 static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)

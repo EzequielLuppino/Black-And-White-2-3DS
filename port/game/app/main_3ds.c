@@ -764,6 +764,9 @@ static u64 sPerf2dDrawSum, sPerf2dDrawMax;
 static u64 sPerf2dObjSum, sPerf2dObjMax;
 /* (each engine's change checks and drawings, for the [2dsplit] line) */
 static u64 sPerf2dCheckE[2], sPerf2dDrawE[2];
+/* (engine A's shown-VRAM hash by part, summed over the [2dsplit] window:
+ * an H-blank effect's whole, the BGs' keys, the OBJs', a bitmap's) */
+static u64 sVramPartSum[4];
 static u64 sPerfConvSum, sPerfConvMax;
 static u64 sPerfComposeTopSum, sPerfComposeTopMax;
 static u64 sPerfComposeBotSum, sPerfComposeBotMax;
@@ -1785,6 +1788,13 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
             NitroPort_FsReadStats(&reads, &bytes, &readMicros);
             sSlowReadsPrev = reads;
             sSlowReadUsPrev = readMicros;
+            {
+                int k;
+
+                for (k = 0; k < 4; k++) {
+                    sVramPartSum[k] += NitroPort_Render2DVramPart[k];
+                }
+            }
             memset(NitroPort_Render2DVramPart, 0, sizeof(NitroPort_Render2DVramPart));
         }
         memset(sProbeFrame, 0, sizeof(sProbeFrame));
@@ -2022,6 +2032,40 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                       (unsigned long)(sPerf2dDrawE[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
                       (unsigned long)(sPerf2dCheckE[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
                       (unsigned long)(sPerf2dDrawE[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
+        {
+            extern uint64_t NitroPort_Render2DCheckPartE[2][8];
+            int e;
+
+            for (e = 0; e < 2; e++) {
+                char parts[128];
+                size_t at = 0;
+                int k;
+
+                for (k = 0; k < 8; k++) {
+                    u64 v = __atomic_exchange_n(&NitroPort_Render2DCheckPartE[e][k], 0u, __ATOMIC_ACQ_REL);
+
+                    at += (size_t)snprintf(parts + at, sizeof(parts) - at, " %d:%lu", k,
+                                           (unsigned long)(v / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
+                }
+                NitroPort_Log("[2dsplit] engine %c's check, its parts' us a frame:%s", e ? 'B' : 'A', parts);
+            }
+            NitroPort_Log("[2dsplit] engine A's shown VRAM hashed, us a frame: whole (H-blank) %lu, BGs %lu, "
+                          "OBJs %lu, bitmap %lu",
+                          (unsigned long)(sVramPartSum[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sVramPartSum[1] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sVramPartSum[2] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
+                          (unsigned long)(sVramPartSum[3] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW));
+            memset(sVramPartSum, 0, sizeof(sVramPartSum));
+            {
+                extern unsigned NitroPort_Render2DBgsKept[2], NitroPort_Render2DBgsHashed[2];
+
+                NitroPort_Log("[2dsplit] the BGs' hash kept %u times, worked out %u (engine A); B %u, %u",
+                              NitroPort_Render2DBgsKept[0], NitroPort_Render2DBgsHashed[0],
+                              NitroPort_Render2DBgsKept[1], NitroPort_Render2DBgsHashed[1]);
+                memset(NitroPort_Render2DBgsKept, 0, sizeof(NitroPort_Render2DBgsKept));
+                memset(NitroPort_Render2DBgsHashed, 0, sizeof(NitroPort_Render2DBgsHashed));
+            }
+        }
         memset(sPerf2dCheckE, 0, sizeof(sPerf2dCheckE));
         memset(sPerf2dDrawE, 0, sizeof(sPerf2dDrawE));
         {

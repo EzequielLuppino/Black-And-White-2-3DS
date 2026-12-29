@@ -16,6 +16,10 @@
 # next run); KEEP=1 fetches it with /log-keep instead, the game left
 # running. HOST=ip (default 192.168.1.11), TIMEOUT=seconds (default 900).
 set -u
+# (one run at a time: two scripts on the game's console, one's GET /log
+# closed the other's game, 2026-12-29)
+exec 9>"${TMPDIR:-/tmp}/scripted_run.lock"
+flock -n 9 || { echo "another scripted_run.sh is running"; exit 3; }
 out=$1; shift
 IP=${HOST:-192.168.1.11}
 G=http://$IP:8080
@@ -74,7 +78,14 @@ until st=$(curl -s --max-time 5 $G/) && echo "$st" | grep -q '^playback: done'; 
 done
 echo "$st" | grep '^playback'
 logpath=log; [ "${KEEP:-0}" = 1 ] && logpath=log-keep
-until curl -s --max-time 120 -o "$out" $G/$logpath && [ -s "$out" ]; do sleep 5; done
+# (taken once it has the playback's end in it: the game may close as the
+# answer ends, and curl call that an error; never retried into the next run)
+for try in $(seq 20); do
+  curl -s --max-time 120 -o "$out" $G/$logpath
+  grep -q '^\[debug\] pad playback done' "$out" 2>/dev/null && break
+  [ $try = 20 ] && { echo "no whole log fetched"; exit 1; }
+  sleep 5
+done
 echo "log: $out ($(wc -c <"$out") bytes)"
 grep '^\[debug\] pad play' "$out"
 python3 "$(dirname "$0")/stutter.py" "$out"
