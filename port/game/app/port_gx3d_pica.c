@@ -1626,6 +1626,12 @@ typedef struct HelpCtx {
     u32 *pieces;
 } HelpCtx;
 static HelpCtx sHelpCtx[2];
+/* (the program's close: the helpers and the async preparer, on core 1 as an
+ * Old 3DS, told to end and counted out, NitroPort_PicaStopHelpers. Left
+ * running into exit(), a thread on core 1 may never end, and the process
+ * with it: its image stays in memory and the next launch is 39 MB short,
+ * the graphics garbled, 2026-12-28) */
+static volatile int sHelpQuit,sHelpLive;
 static volatile int sHelp1On=1;
 static int sHelp1Tried;   /* ("help1 0/1", a debug command) */
 static int sHelpO3dsPending;   /* (an Old 3DS: the helper on core 1, made at the first scene) */
@@ -1767,9 +1773,14 @@ static void help_main(void *arg)
     HelpCtx *ctx=(HelpCtx*)arg;
     NitroGx3dGpuVertex *own=ctx->own;
     float *ownDepth=ctx->ownDepth;
+    __atomic_fetch_add(&sHelpLive,1,__ATOMIC_SEQ_CST);
     for(;;){
         int firstOfJob=1;
         LightEvent_Wait(ctx->go);
+        if(__atomic_load_n(&sHelpQuit,__ATOMIC_SEQ_CST)){
+            __atomic_fetch_sub(&sHelpLive,1,__ATOMIC_SEQ_CST);
+            return;
+        }
         for(;;){
             u32 v=__atomic_fetch_add(&sJobNext,BUILD_PIECE,__ATOMIC_SEQ_CST);
             u32 number=v>>16,first=v&0xFFFFu,last,piece,expect;
@@ -5779,9 +5790,14 @@ static u64 sAsyncWaitTicks,sAsyncWorkTicks;
 static void async_main(void *arg)
 {
     (void)arg;
+    __atomic_fetch_add(&sHelpLive,1,__ATOMIC_SEQ_CST);
     for(;;){
         AsyncPrep *j=&sAsync;
         LightEvent_Wait(&sAsyncGo);
+        if(__atomic_load_n(&sHelpQuit,__ATOMIC_SEQ_CST)){
+            __atomic_fetch_sub(&sHelpLive,1,__ATOMIC_SEQ_CST);
+            return;
+        }
         if(__atomic_load_n(&j->state,__ATOMIC_ACQUIRE)!=1)continue;
         {
             const NitroGx3dScene *scene=j->scene;
@@ -7087,4 +7103,19 @@ void NitroPort_PicaBindVertices(const void *vertices)
  * into batches, their depths, the cache flushed; its triangles, batches) */
 static u64 sPrepTicks[3];
 static unsigned sPrepTriangles,sPrepBatches;
+/* (the program's close, the 3D's drawing thread parked: no job is running)
+ * The helpers and the async preparer ended; how many are left after
+ * waiting up to timeoutMs. */
+int NitroPort_PicaStopHelpers(int timeoutMs)
+{
+    int i,waited;
+    __atomic_store_n(&sHelpQuit,1,__ATOMIC_SEQ_CST);
+    for(waited=0;;waited++){
+        for(i=0;i<2;i++)if(sHelpCtx[i].go)LightEvent_Signal(sHelpCtx[i].go);
+        if(sAsyncThread)LightEvent_Signal(&sAsyncGo);
+        if(__atomic_load_n(&sHelpLive,__ATOMIC_SEQ_CST)<=0 || waited>=timeoutMs)break;
+        svcSleepThread(1000000LL);
+    }
+    return __atomic_load_n(&sHelpLive,__ATOMIC_SEQ_CST);
+}
 #endif /* __3DS__ */

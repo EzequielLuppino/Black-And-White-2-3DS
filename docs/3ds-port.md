@@ -2758,3 +2758,35 @@ user: later).
   made the game register again. After that, the GTS's requests to pkmn-classic all went through.
 - **The GameSpy log:** the profile server's plain-text exchange (port 29900) is logged as `[net] GameSpy`
   lines, with the tokens, proofs and challenges masked.
+
+**The walk's hitches as an Old 3DS, and the debug build's leftovers (2026-12-28).**
+- **What the hitches are:** the game itself runs at 43-47 fps while walking, but the 3D shows only 14-15
+  new pictures a second, unevenly (`[cadence]`: a third of them 5 V-blanks or more after the one before).
+  The geometry thread on core 1 makes ~15 scenes a second where the field asks for 30; the others are left
+  out for being behind (`[perf]`'s "skipped"). The bottom screen's thread on core 1 isn't it: it draws in
+  the background at the lowest priority and the game never waits for it. Standing still: a steady 60, no
+  long frames.
+- **Measured on the console (walking, ~90 s each):** `PORT_GX3D_KEEP=1` (no scene left out): the 3D the
+  same 13.5 a second and the game 26 fps, way slower to the user. `PORT_GX3D_STAGEB_CORE=0`: new pictures
+  14.1 -> 17.4 a second, gaps of 5+ V-blanks 31% -> 14%, the game 44.5 -> 46.8 fps. Now the default as an
+  Old 3DS (the geometry's second stage on core 0, below the game's thread). The user couldn't tell the two
+  apart by feel. Next: what the geometry thread spends its time on, to halve it.
+- **New debug lines:** `[cadence]` (each 60 frames: the new 3D pictures by the V-blanks since the one
+  before), and with no display thread a `[slow] 3D thread us` line for each long frame: the 3D's drawing
+  thread's share of the hook and of the game's time before it (its wait for the GPU counts as busy), the
+  game's waits for the geometry, file reads, and engine A's VRAM check by part. In whole microseconds:
+  doubles passed to the log in that function come out garbled (its stack is 4 off 8).
+- **The leftovers after closing, again, and their cause:** three times in one evening a launch had 23.9 +
+  23.9 MB instead of 54.6 + 32, the graphics (once the sound too) garbled, until the console restarted. No
+  network used. The missing 39,564 KB was the program's own image (code, data and the 32 MB of statics,
+  39,549 KB): the previous process never finished ending. Rosalina's process list showed it as a zombie
+  `3dsx_app`. Bisected by closing the game and looking at that list (the console restarted before each):
+  a zombie after every close of the debug build, with the DSP voices on or off, as an Old or a New 3DS,
+  without the stall watch, the debug harness (`PORT_DBG_HARNESS=0`) or the full log (`PORT_LOG_PLAYER=1`);
+  none after ftpd, none with the release build, and none with the debug build's thread census off. The
+  census (every 30 s: `svcGetThreadList`, `svcGetResourceLimit`, then `svcOpenThread`,
+  `svcGetThreadPriority`, `svcGetThreadIdealProcessor` and `svcCloseHandle` for each thread) is now only
+  on with `PORT_CENSUS=1`. Which of its calls keeps the process isn't known. Release builds never had it.
+- **Also kept:** the close stops the worker threads before the services (the geometry and its second
+  stage, the lower screen's thread, the 3D's helpers), joined or logged as `STILL RUNNING`. It wasn't the
+  fix, but nothing is left running into `exit()` now.

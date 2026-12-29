@@ -98,6 +98,28 @@ extern u32 NitroPort_PicaPieces[2], NitroPort_PicaHelpWaits, NitroPort_PicaHereT
 extern u64 NitroPort_PicaHelpWaitTicks, NitroPort_PicaHereTicks;
 static uint32_t sGpuWakes;
 static u64 sGpuIdleTicks;   /* (the GPU thread waiting to be woken: the [mid] line) */
+/* (the 3D's drawing thread's time awake so far, for the [slow] lines: on an
+ * Old 3DS it's above the game's thread on core 0, so its work lands inside
+ * whatever the game's frame was doing; sGpuBusyStart is its wake's tick
+ * while it's awake, 0 while it waits to be woken. Its waits for the GPU
+ * and for a framebuffer count as awake: small, the [gputhread] lines) */
+static volatile u64 sGpuBusyAcc, sGpuBusyStart;
+/* (new 3D pictures by the V-blanks since the one before: 0-4, 5 or more) */
+static volatile unsigned sCadence[6] __attribute__((unused));
+/* (GpuBusyNow at the frame hook's start, for the [slow] lines) */
+static u64 sGpuBusyAtHook __attribute__((unused));
+
+static __attribute__((unused)) u64 GpuBusyNow(void)
+{
+    u64 acc, start, again;
+
+    do {
+        acc = __atomic_load_n(&sGpuBusyAcc, __ATOMIC_ACQUIRE);
+        start = __atomic_load_n(&sGpuBusyStart, __ATOMIC_ACQUIRE);
+        again = __atomic_load_n(&sGpuBusyAcc, __ATOMIC_ACQUIRE);
+    } while (acc != again);
+    return start != 0 ? acc + (svcGetSystemTick() - start) : acc;
+}
 /* (the read-ahead's reads so far, for the [pak] line) */
 static volatile uint32_t sPrefetchDone;
 /* (the game's waits for the pack's lock, and the resident set's fill
@@ -230,9 +252,18 @@ void NitroPort_Log(const char *fmt, ...)
     if (strncmp(fmt, "[snd] stream read", 17) == 0) {
         return;
     }
-#if !PORT_DEBUG
     /* (a player's build: a small log. The once-a-second statistics and the
-     * per-file, per-scene lines are left out, and the file stops at 1 MB) */
+     * per-file, per-scene lines are left out, and the file stops at 1 MB.
+     * PORT_LOG_PLAYER=1, debug builds: the same, a bisection of the debug
+     * build's process staying behind after closing, 2026-12-28) */
+#if PORT_DEBUG
+    static int sLogPlayer;
+
+    if (!sLogPlayer) {
+        sLogPlayer = getenv("PORT_LOG_PLAYER") != NULL && atoi(getenv("PORT_LOG_PLAYER")) != 0;
+    }
+    if (sLogPlayer)
+#endif
     {
         static const char *const kNoisy[] = {
             "[present]", "[probe]", "[pak]", "[pica]", "[audio]", "[perf]", "[mid]", "[gx3dwait]",
@@ -255,7 +286,6 @@ void NitroPort_Log(const char *fmt, ...)
         }
         sLogTotal += strlen(fmt) + 16;
     }
-#endif
     {
         /* (PORT_LOG_SYNC=1 in env.txt: each line on the SD card at once, the
          * statistics left out, for a crash that takes the whole console) */
@@ -669,6 +699,23 @@ static uint16_t DsButtons(u32 held)
 /* The port's frame hook, called from the SDK's idle thread at each
  * OS_Halt (the DS's V-blank wait). Reads the input that the next frame
  * uses and draws this one. */
+
+/* (PORT_DBG_HARNESS=0, debug builds: the debug harness left out, its
+ * start, its every-frame work and its close: Debug_Init, Debug_OnFrame,
+ * Debug_OverrideInput, GxRecordFrame, Debug_Shutdown. A bisection: the
+ * debug build's process stayed behind after closing, the release's didn't,
+ * 2026-12-28) */
+static int DbgHarness(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = getenv("PORT_DBG_HARNESS");
+
+        on = v == NULL || atoi(v) != 0;
+    }
+    return on;
+}
 
 #if PORT_DEBUG
 /* -------------------------------------------------- [perf] (PERFORMANCE.MD P0)
@@ -1482,6 +1529,14 @@ static volatile unsigned sHelperPartial;
 
 extern unsigned NitroPort_Render2DPartial[2];
 
+static Thread sDisplayThread;   /* (defined below, StartDisplayThread) */
+/* (the no-display-thread [slow] line's samples: the 3D thread's busy clock
+ * at the last hook's end and its share of that hook, and the geometry
+ * waits' and file reads' counters at the last frame's end and now) */
+static u64 sSlowPrevHookGpu, sSlowPrevBusyEnd;
+static uint64_t sSlowWaitPrev, sSlowWaitNow, sSlowDrainUsPrev, sSlowDrainUsNow, sSlowReadUsPrev;
+static uint32_t sSlowDrainsPrev, sSlowDrainsNow, sSlowReadsPrev;
+
 static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 t4, u64 t5)
 {
     u64 build, wait, publish, worker;
@@ -1508,6 +1563,17 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         seg[5] = t3 ? (double)(t3 - t2d) * ms : 0.0;
         seg[6] = t4 ? (double)(t4 - t3) * ms : 0.0;
         seg[7] = t4 ? (double)(t5 - t4) * ms : 0.0;
+        /* (this frame's samples for the no-display-thread [slow] line) */
+        {
+            void NitroPort_Gx3dDrainStats(uint32_t *drains, uint64_t *micros);
+            uint64_t dus;
+            uint32_t dn;
+
+            NitroPort_Gx3dDrainStats(&dn, &dus);
+            sSlowWaitNow = NitroPort_Gx3dProducerWaitMicros();
+            sSlowDrainsNow = dn;
+            sSlowDrainUsNow = dus;
+        }
         static unsigned sSlowFrames;
 
         static long sSlowFrom = -1;
@@ -1520,7 +1586,7 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         }
         if (sPerfPrevStart != 0 && ++sSlowFrames > (unsigned)sSlowFrom &&
             (t0 - sPerfPrevStart > SYSCLOCK_ARM11 / 57 ||   /* (17.5 ms: a V-blank missed) */ (sSlowFrames >= 2150 && sSlowFrames < 2210)) &&
-            sSlowLogged < 1000) {
+            sSlowLogged < 4000) {
             sSlowLogged++;
             {
                 char pl[300];
@@ -1540,43 +1606,74 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                                   (double)NitroPort_Render2DVramFrame * ms);
                 }
             }
-            NitroPort_Log("[slow] handoff us: hook-idle %ld, wake-hook %ld, wake-idle %ld, go-wake %ld, start-go %ld",
-                          (long)(((s64)sLastHook - (s64)sLastIdle) / (s64)(SYSCLOCK_ARM11 / 1000000)),
-                          (long)(((s64)sLastWake - (s64)sLastHook) / (s64)(SYSCLOCK_ARM11 / 1000000)),
-                          (long)(((s64)sLastWake - (s64)sLastIdle) / (s64)(SYSCLOCK_ARM11 / 1000000)),
-                          (long)(((s64)sLastGo - (s64)sLastWake) / (s64)(SYSCLOCK_ARM11 / 1000000)),
-                          (long)(((s64)t0 - (s64)sLastGo) / (s64)(SYSCLOCK_ARM11 / 1000000)));
-            NitroPort_Log("[slow] wait slices %u, longest pump %ld us (lock wait %ld us, reply %ld us; sound held "
-                          "the lock at most %ld us so far), wake after the last pump %ld us",
-                          sLastPumpLoops, (long)(sLastPumpMax / (SYSCLOCK_ARM11 / 1000000)),
-                          (long)(sLastLockWait / (SYSCLOCK_ARM11 / 1000000)),
-                          (long)(sLastReplyMax / (SYSCLOCK_ARM11 / 1000000)),
-                          (long)(NitroPort_SoundHoldMax / (SYSCLOCK_ARM11 / 1000000)),
-                          sLastPumpEnd ? (long)(((s64)sLastWake - (s64)sLastPumpEnd) / (s64)(SYSCLOCK_ARM11 / 1000000)) : -1L);
-            {
-                static uint64_t sPrevSpendTicks, sPrevReadMicros;
-                static uint32_t sPrevSpends, sPrevReads;
+            if (sDisplayThread != NULL) {
+                NitroPort_Log("[slow] handoff us: hook-idle %ld, wake-hook %ld, wake-idle %ld, go-wake %ld, start-go %ld",
+                              (long)(((s64)sLastHook - (s64)sLastIdle) / (s64)(SYSCLOCK_ARM11 / 1000000)),
+                              (long)(((s64)sLastWake - (s64)sLastHook) / (s64)(SYSCLOCK_ARM11 / 1000000)),
+                              (long)(((s64)sLastWake - (s64)sLastIdle) / (s64)(SYSCLOCK_ARM11 / 1000000)),
+                              (long)(((s64)sLastGo - (s64)sLastWake) / (s64)(SYSCLOCK_ARM11 / 1000000)),
+                              (long)(((s64)t0 - (s64)sLastGo) / (s64)(SYSCLOCK_ARM11 / 1000000)));
+                NitroPort_Log("[slow] wait slices %u, longest pump %ld us (lock wait %ld us, reply %ld us; sound held "
+                              "the lock at most %ld us so far), wake after the last pump %ld us",
+                              sLastPumpLoops, (long)(sLastPumpMax / (SYSCLOCK_ARM11 / 1000000)),
+                              (long)(sLastLockWait / (SYSCLOCK_ARM11 / 1000000)),
+                              (long)(sLastReplyMax / (SYSCLOCK_ARM11 / 1000000)),
+                              (long)(NitroPort_SoundHoldMax / (SYSCLOCK_ARM11 / 1000000)),
+                              sLastPumpEnd ? (long)(((s64)sLastWake - (s64)sLastPumpEnd) / (s64)(SYSCLOCK_ARM11 / 1000000)) : -1L);
+                {
+                    static uint64_t sPrevSpendTicks, sPrevReadMicros;
+                    static uint32_t sPrevSpends, sPrevReads;
+                    uint32_t reads;
+                    uint64_t bytes, readMicros;
+
+                    NitroPort_FsReadStats(&reads, &bytes, &readMicros);
+                    NitroPort_Log("[slow] longest game-thread turn before the handoff: %lu us, thread %lu (priority %lu, "
+                                  "started at %08lx); since the last slow line: %lu file reads for %lu us, %lu V-blanks "
+                                  "for the reads' DS time, their handlers %lu us",
+                                  (unsigned long)(sLastTurn / (SYSCLOCK_ARM11 / 1000000)), (unsigned long)sLastTurnId,
+                                  (unsigned long)sLastTurnPrio, (unsigned long)sLastTurnEntry,
+                                  (unsigned long)(reads - sPrevReads), (unsigned long)(readMicros - sPrevReadMicros),
+                                  (unsigned long)(NitroPort_SpendVBlanks - sPrevSpends),
+                                  (unsigned long)((NitroPort_SpendVBlankTicks - sPrevSpendTicks) / (SYSCLOCK_ARM11 / 1000000)));
+                    sPrevReads = reads;
+                    sPrevReadMicros = readMicros;
+                    sPrevSpends = NitroPort_SpendVBlanks;
+                    sPrevSpendTicks = NitroPort_SpendVBlankTicks;
+                }
+                NitroPort_Log("[slow] game work %lu us (sp&7 %u); helper 2D %.1f ms (drew %d, partial %u), start %.1f end %.1f after the frame's start",
+                              (unsigned long)(sGameWork / (SYSCLOCK_ARM11 / 1000000)),
+                              (unsigned)((uintptr_t)__builtin_frame_address(0) & 7u), (double)sHelper2dTicks * ms, sHelperDrew, sHelperPartial,
+                              ((double)sHelperStart - (double)t0) * ms, ((double)sHelperEnd - (double)t0) * ms);
+            } else {
+                /* (no display thread, an Old 3DS: the frame is the hook before
+                 * this one and the game's work since (gap); what the 3D's
+                 * drawing thread, above the game's on core 0, took of each;
+                 * the game's waits for the geometry on core 1, its file
+                 * reads, and engine A's VRAM checks by part, since the last
+                 * frame's end) */
+                extern uint64_t NitroPort_Render2DVramPart[4];
+                const u64 tpu = SYSCLOCK_ARM11 / 1000000;   /* (ticks a microsecond) */
                 uint32_t reads;
                 uint64_t bytes, readMicros;
 
                 NitroPort_FsReadStats(&reads, &bytes, &readMicros);
-                NitroPort_Log("[slow] longest game-thread turn before the handoff: %lu us, thread %lu (priority %lu, "
-                              "started at %08lx); since the last slow line: %lu file reads for %lu us, %lu V-blanks "
-                              "for the reads' DS time, their handlers %lu us",
-                              (unsigned long)(sLastTurn / (SYSCLOCK_ARM11 / 1000000)), (unsigned long)sLastTurnId,
-                              (unsigned long)sLastTurnPrio, (unsigned long)sLastTurnEntry,
-                              (unsigned long)(reads - sPrevReads), (unsigned long)(readMicros - sPrevReadMicros),
-                              (unsigned long)(NitroPort_SpendVBlanks - sPrevSpends),
-                              (unsigned long)((NitroPort_SpendVBlankTicks - sPrevSpendTicks) / (SYSCLOCK_ARM11 / 1000000)));
-                sPrevReads = reads;
-                sPrevReadMicros = readMicros;
-                sPrevSpends = NitroPort_SpendVBlanks;
-                sPrevSpendTicks = NitroPort_SpendVBlankTicks;
+                /* (whole microseconds: doubles here come out garbled, the
+                 * stack 4 off 8 as the # line has it) */
+                NitroPort_Log("[slow] 3D thread us: in the hook before %lu, in the gap %lu; the game waited for the "
+                              "geometry %lu us (room) + %lu us (read-backs, %lu); file reads %lu for %lu us; A's VRAM "
+                              "us: lines %lu, BGs %lu, OBJs %lu, bitmaps %lu",
+                              (unsigned long)(sSlowPrevHookGpu / tpu),
+                              (unsigned long)((sGpuBusyAtHook - sSlowPrevBusyEnd) / tpu),
+                              (unsigned long)(sSlowWaitNow - sSlowWaitPrev),
+                              (unsigned long)(sSlowDrainUsNow - sSlowDrainUsPrev),
+                              (unsigned long)(sSlowDrainsNow - sSlowDrainsPrev),
+                              (unsigned long)(reads - sSlowReadsPrev),
+                              (unsigned long)(readMicros - sSlowReadUsPrev),
+                              (unsigned long)(NitroPort_Render2DVramPart[0] / tpu),
+                              (unsigned long)(NitroPort_Render2DVramPart[1] / tpu),
+                              (unsigned long)(NitroPort_Render2DVramPart[2] / tpu),
+                              (unsigned long)(NitroPort_Render2DVramPart[3] / tpu));
             }
-            NitroPort_Log("[slow] game work %lu us (sp&7 %u); helper 2D %.1f ms (drew %d, partial %u), start %.1f end %.1f after the frame's start",
-                          (unsigned long)(sGameWork / (SYSCLOCK_ARM11 / 1000000)),
-                          (unsigned)((uintptr_t)__builtin_frame_address(0) & 7u), (double)sHelper2dTicks * ms, sHelperDrew, sHelperPartial,
-                          ((double)sHelperStart - (double)t0) * ms, ((double)sHelperEnd - (double)t0) * ms);
             extern u32 Pad_GameFrames(void);
 
             NitroPort_Log("[slow] #%u gf %.0f %.1f ms: gap %.1f pre %.1f conv %.1f top %.1f cap+B %.1f rel %.1f blit %.1f vbl %.1f "
@@ -1588,6 +1685,22 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         }
         memcpy(sPrevSeg, seg, sizeof(seg));
         sPrevT5 = t5;
+        {
+            extern uint64_t NitroPort_Render2DVramPart[4];
+            uint32_t reads;
+            uint64_t bytes, readMicros;
+            u64 busy = GpuBusyNow();
+
+            sSlowPrevHookGpu = busy - sGpuBusyAtHook;
+            sSlowPrevBusyEnd = busy;
+            sSlowWaitPrev = sSlowWaitNow;
+            sSlowDrainsPrev = sSlowDrainsNow;
+            sSlowDrainUsPrev = sSlowDrainUsNow;
+            NitroPort_FsReadStats(&reads, &bytes, &readMicros);
+            sSlowReadsPrev = reads;
+            sSlowReadUsPrev = readMicros;
+            memset(NitroPort_Render2DVramPart, 0, sizeof(NitroPort_Render2DVramPart));
+        }
         memset(sProbeFrame, 0, sizeof(sProbeFrame));
         {
             extern uint64_t NitroPort_Render2DVramFrame;
@@ -1785,6 +1898,18 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
         sPerfGameSum = sPerfGameMax = 0;
         sPerfSceneSum = sPerfSceneMax = 0;
         sPerf2dSum = sPerf2dMax = 0;
+        {
+            /* (the new 3D pictures in these frames, by the V-blanks since the
+             * one before: what the eye sees of the 3D's pace) */
+            unsigned c[6];
+            int k;
+
+            for (k = 0; k < 6; k++) {
+                c[k] = __atomic_exchange_n(&sCadence[k], 0u, __ATOMIC_ACQ_REL);
+            }
+            NitroPort_Log("[cadence] new 3D pictures, V-blanks after the one before: 0: %u, 1: %u, 2: %u, 3: %u, "
+                          "4: %u, 5+: %u", c[0], c[1], c[2], c[3], c[4], c[5]);
+        }
         /* (whole microseconds: doubles here came out garbled) */
         NitroPort_Log("[2dsplit] us a frame: A checks %lu draws %lu, B checks %lu draws %lu",
                       (unsigned long)(sPerf2dCheckE[0] / (SYSCLOCK_ARM11 / 1000000) / PERF_WINDOW),
@@ -1946,6 +2071,7 @@ static LightEvent sSubAsyncGo;
 static volatile int sSubAsyncState;
 static uint16_t sSubAsyncPix[SCREEN_W * SCREEN_H] __attribute__((aligned(8)));
 static unsigned sSubAsyncDrawn, sSubAsyncTaken;
+static volatile int sSubAsyncQuit;   /* (the program's close: StopWorkerThreads) */
 
 static void SubAsyncMain(void *arg)
 {
@@ -1954,6 +2080,9 @@ static void SubAsyncMain(void *arg)
     for (;;) {
         NITRO_WHERE(5, "lower screen (core 1): waits");
         LightEvent_Wait(&sSubAsyncGo);
+        if (__atomic_load_n(&sSubAsyncQuit, __ATOMIC_SEQ_CST)) {
+            return;
+        }
         if (__atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE) != SUBASYNC_POSTED) {
             continue;
         }
@@ -4916,6 +5045,7 @@ void NitroPort_OnFrame(void)
         sGameWork = perfT0 - sHookReturn;
     }
     sTickHook = perfT0;
+    sGpuBusyAtHook = GpuBusyNow();
 #endif
     /* Closing (the HOME menu's Close): exit() is about to take the
      * services away (HID, the DSP, the GPU, the SD card); the game's
@@ -4929,7 +5059,9 @@ void NitroPort_OnFrame(void)
     sFrame++;
 #if PORT_DEBUG
     NITRO_WHERE(0, "game: frame hook: GxRecordFrame");
-    GxRecordFrame();
+    if (DbgHarness()) {
+        GxRecordFrame();
+    }
 #endif
 
     /* The stall pump's clock: this frame's stamp. */
@@ -5039,7 +5171,9 @@ void NitroPort_OnFrame(void)
         /* The debug harness replaces the real input with a recording or a
          * script (PORT_DEBUG builds; nothing otherwise). */
         NITRO_WHERE(0, "game: frame hook: Debug_OverrideInput");
-        Debug_OverrideInput(&held, &dbgTouch, &dbgTx, &dbgTy);
+        if (DbgHarness()) {
+            Debug_OverrideInput(&held, &dbgTouch, &dbgTx, &dbgTy);
+        }
         NITRO_WHERE(0, "game: frame hook: NitroPort_SetButtons");
         NitroPort_SetButtons(DsButtons(held), 0);
         if (dbgTouch) {
@@ -5089,7 +5223,9 @@ void NitroPort_OnFrame(void)
             NitroPort_SetTouch(0, 0, 0);
         }
         NITRO_WHERE(0, "game: frame hook: Debug_OnFrame");
-        Debug_OnFrame(held, dbgTouch, dbgTx, dbgTy);
+        if (DbgHarness()) {
+            Debug_OnFrame(held, dbgTouch, dbgTx, dbgTy);
+        }
 #if PORT_DEBUG
         /* (the input recording kept on the SD card as it grows; and, with
          * PORT_GX3D_RECORD=LR, L+R pressed together records the next 30
@@ -6227,10 +6363,14 @@ static void StartGeometryStageB(s32 priority)
     }
     LightEvent_Init(&sGxStageBWake, RESET_ONESHOT);
     /* (core 3 by default, below the display thread there: it takes what
-     * the display leaves; as an Old 3DS core 1; PORT_GX3D_STAGEB_CORE=N,
-     * debug builds) */
+     * the display leaves; as an Old 3DS core 0, below the game's thread,
+     * leaving core 1 to the geometry thread: walking in the field, the new
+     * 3D pictures 14.1 -> 17.4 a second, the gaps of 5 V-blanks or more 31%
+     * -> 14%, the game 44.5 -> 46.8 frames a second (the console, Old 3DS
+     * mode, 2026-12-28; it was core 1). PORT_GX3D_STAGEB_CORE=N, debug
+     * builds) */
     {
-        int core = O3dsMode() ? 1 : 3;
+        int core = O3dsMode() ? 0 : 3;
         s32 prio = priority + 1;
 
 #if PORT_DEBUG
@@ -6247,6 +6387,62 @@ static void StartGeometryStageB(s32 priority)
         NitroPort_Gx3dStartStageB(GxStageBWait, GxStageBWake);
         NitroPort_Log("[gx3d] the geometry's second stage is on its own thread");
     }
+}
+
+/* (the program's close, the game's thread parked and the GPU's parked
+ * between frames) The worker threads ended before exit(): the geometry
+ * and its second stage, engine B's background drawing, the 3D's helpers.
+ * As an Old 3DS most are on core 1. Left running into exit(), now and then
+ * one never ended, and the process with it: its image (code, data and the
+ * 32 MB of statics, 39.5 MB) stayed taken, the next launch had 23.9 + 23.9
+ * MB instead of 54.6 + 32 and its graphics were garbled, until the console
+ * restarted (three times in one evening, 2026-12-28; no network used). Each
+ * is told to end, woken and waited for; one that doesn't is logged. */
+static void StopWorkerThreads(void)
+{
+    extern int NitroPort_PicaStopHelpers(int timeoutMs);
+    const char *geo = "none", *stageB = "none", *lower = "none";
+    int helpers;
+
+    if (sGxThread != NULL) {
+        __atomic_store_n(&sGxRunning, 0, __ATOMIC_SEQ_CST);
+        GxWakeWorker(NULL);
+        if (sGxStageBThread != NULL) {
+            GxStageBWake();
+        }
+        if (R_SUCCEEDED(threadJoin(sGxThread, 500000000ULL))) {
+            threadFree(sGxThread);
+            sGxThread = NULL;
+            geo = "ended";
+        } else {
+            geo = "STILL RUNNING";
+        }
+        if (sGxStageBThread != NULL) {
+            GxStageBWake();
+            if (R_SUCCEEDED(threadJoin(sGxStageBThread, 500000000ULL))) {
+                threadFree(sGxStageBThread);
+                sGxStageBThread = NULL;
+                stageB = "ended";
+            } else {
+                stageB = "STILL RUNNING";
+            }
+        }
+    }
+    if (sSubAsync != NULL) {
+        __atomic_store_n(&sSubAsyncQuit, 1, __ATOMIC_SEQ_CST);
+        LightEvent_Signal(&sSubAsyncGo);
+        if (R_SUCCEEDED(threadJoin(sSubAsync, 500000000ULL))) {
+            threadFree(sSubAsync);
+            sSubAsync = NULL;
+            lower = "ended";
+        } else {
+            lower = "STILL RUNNING";
+        }
+    }
+    helpers = NitroPort_PicaStopHelpers(500);
+    NitroPort_Log("[pokebw2] closing: the worker threads: geometry %s, its second stage %s, the lower screen's %s, "
+                  "the 3D's helpers %s",
+                  geo, stageB, lower, helpers <= 0 ? "ended" : "STILL RUNNING");
 }
 
 /* ---------------------------------------------------------- the read-ahead
@@ -6925,9 +7121,15 @@ static void GpuThreadMain(void *arg)
         NITRO_WHERE(3,"gpu thread: idle");
         {
             u64 w0 = svcGetSystemTick();
+            u64 start = __atomic_load_n(&sGpuBusyStart, __ATOMIC_ACQUIRE);
 
+            if (start != 0) {
+                __atomic_store_n(&sGpuBusyAcc, sGpuBusyAcc + (w0 - start), __ATOMIC_RELEASE);
+                __atomic_store_n(&sGpuBusyStart, 0, __ATOMIC_RELEASE);
+            }
             LightEvent_Wait(&sGpuGo);
             sGpuIdleTicks += svcGetSystemTick() - w0;
+            __atomic_store_n(&sGpuBusyStart, svcGetSystemTick() | 1u, __ATOMIC_RELEASE);
         }
         SuspendGate_Enter(GATE_GPU);
         sGpuWakes++;
@@ -6948,6 +7150,20 @@ static void GpuThreadMain(void *arg)
             sProbeSum[10] += svcGetSystemTick() - t;
             sProbeName[10] = "gputhread";
             sGpuDraws += NitroPort_Gx3dImageCount() != before;
+            if (NitroPort_Gx3dImageCount() != before) {
+                /* (the V-blanks since the last new 3D picture: the [cadence]
+                 * lines; 2 apart is the field's even 30 a second) */
+                extern u32 C3D_FrameCounter(int id);
+                static u32 lastVb;
+                u32 vb = C3D_FrameCounter(0);
+
+                if (lastVb != 0) {
+                    u32 d = vb - lastVb;
+
+                    __atomic_fetch_add(&sCadence[d > 5 ? 5 : d], 1u, __ATOMIC_RELAXED);
+                }
+                lastVb = vb;
+            }
         }
 #else
         NitroPort_Gx3dDrawPublished();
@@ -7740,7 +7956,11 @@ int main(int argc, char **argv)
 #endif
     /* (before the game's thread: a playback and its fixed seeds are set up
      * before the game's first key read and its first seed) */
-    Debug_Init();
+    if (DbgHarness()) {
+        Debug_Init();
+    } else {
+        NitroPort_Log("[debug] the harness left out (PORT_DBG_HARNESS=0)");
+    }
     game = threadCreate(GameMain, NULL, 2 * 1024 * 1024, priority, -2, false);
     if (game == NULL) {
         NitroPort_Log("[pokebw2] cannot start the game's thread");
@@ -7772,7 +7992,18 @@ int main(int argc, char **argv)
             extern void NitroPort_ThreadCensus(const char *why);
             static int censusTick;
 
-            if (censusTick++ % 30 == 0) {
+            /* (only with PORT_CENSUS=1: with it every 30 s, the closed
+             * program's process stayed behind on the console (a zombie
+             * "3dsx_app" in Rosalina's process list), its image still
+             * taking 39.5 MB: the next launch had 23.9 + 23.9 MB instead
+             * of 54.6 + 32 and its graphics and sound were garbled, until
+             * the console restarted. Found by bisection on 2026-12-28: a
+             * zombie after every close of the debug build, none with the
+             * census off or in the release build, which never had it.
+             * Its svcOpenThread / svcGetThreadIdealProcessor /
+             * svcGetResourceLimit calls close what they open; which of
+             * them keeps the process isn't known) */
+            if (censusTick++ % 30 == 0 && getenv("PORT_CENSUS") != NULL && atoi(getenv("PORT_CENSUS")) != 0) {
                 NitroPort_ThreadCensus("every 30 s");
             }
         }
@@ -7846,8 +8077,12 @@ int main(int argc, char **argv)
     }
     if (sSoundThread != NULL) {
         __atomic_store_n(&sSoundThreadRunning, 0, __ATOMIC_RELEASE);
-        threadJoin(sSoundThread, 500000000ULL);
+        if (R_FAILED(threadJoin(sSoundThread, 500000000ULL))) {
+            NitroPort_Log("[pokebw2] closing: the sound's thread STILL RUNNING");
+        }
     }
+    StopWorkerThreads();
+    LogFlush();
     {
         /* (the pack's read log, for the next start: the game parked, the
          * sound ended, nothing reads the pack) */
@@ -7867,7 +8102,9 @@ int main(int argc, char **argv)
     NitroPort_Log("[pokebw2] closing: the network console");
     LogFlush();
     /* (the debug server's thread wakes every second in select()) */
-    Debug_Shutdown();
+    if (DbgHarness()) {
+        Debug_Shutdown();
+    }
     /* The system's own threads, which exit() doesn't stop: the DSP's, and
      * the GSP's event thread, which wakes at every V-blank and signals
      * through the address arbiter exit() closes (it crashed there, Luma

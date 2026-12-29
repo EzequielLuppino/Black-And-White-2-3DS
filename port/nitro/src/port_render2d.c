@@ -9079,6 +9079,16 @@ static int sVramNoBgs;
 /* (a diagnosis: engine A's VRAM checks' time this frame, the [slow] lines;
  * main_3ds.c clears it each frame) */
 uint64_t NitroPort_Render2DVramFrame;
+/* (and by part: an H-blank effect's or a VRAM display's whole hash, the
+ * BGs' keys, the OBJs', a bitmap's; main_3ds.c's [slow] lines clear it) */
+uint64_t NitroPort_Render2DVramPart[4];
+#define VRAM_PART_START(k) uint64_t vpT##k = engine == 0 ? ClockNow() : 0
+#define VRAM_PART_END(k)                                                    \
+    do {                                                                    \
+        if (engine == 0) {                                                  \
+            NitroPort_Render2DVramPart[k] += ClockNow() - vpT##k;           \
+        }                                                                   \
+    } while (0)
 static int ShownVramSignature(int engine, int snapshot, int cheapOnly, int linesOnlyWindows, int noObjs,
                               int objTilesOnly, u32 *out)
 {
@@ -9114,7 +9124,11 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
         if (cheapOnly) {
             return 0;
         }
-        *out = EngineVramSignature(engine, io);
+        {
+            VRAM_PART_START(0);
+            *out = EngineVramSignature(engine, io);
+            VRAM_PART_END(0);
+        }
         return 1;
     }
     switch ((dispcnt >> 16) & 3) {
@@ -9139,6 +9153,7 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
     e->mapVram = e->bgVram;
     e->bgMask = e->isA ? 0x7FFFF : 0x1FFFF;
     FindExtPalettes(e);
+    VRAM_PART_START(1);
     for (bg = 0; bg < 4; bg++) {
         u16 bgcnt = Rd16(io, 8 + bg * 2);
         int kind;
@@ -9159,6 +9174,7 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
             bitmap = 1;
         }
     }
+    VRAM_PART_END(1);
     for (i = 0; i < 128 && (dispcnt & 0x9000u); i++) {   /* (the OBJs, or the OBJ window) */
         u16 a0 = Rd16(oam, (u32)i * 8u);
 
@@ -9201,6 +9217,7 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
      * written every frame as they move) moved in jumps on the 3DS, a few
      * times a second (a video of 2026-11-05), the text printed just after
      * them smoothly) */
+    VRAM_PART_START(2);
     if (objs) {
         const u8 *objVram = e->isA ? NitroPort_ObjVram : NitroPort_DbObjVram;
         u32 objMask = e->isA ? 0x3FFFFu : 0x1FFFFu, units = (objMask + 1u) / 32u, u;
@@ -9293,11 +9310,14 @@ static int ShownVramSignatureT(int engine, int snapshot, int cheapOnly, int line
             h = QuickAdd(h, HashWords(e->objExt, 0x2000, 2166136261u));
         }
     }
+    VRAM_PART_END(2);
     if (cheapOnly && bitmap) {
         return 0;
     }
     if (bitmap) {
+        VRAM_PART_START(3);
         h = QuickAdd(h, HashWords(e->bgVram, e->bgMask + 1u, 2166136261u));
+        VRAM_PART_END(3);
     }
     *out = (u32)h ^ (u32)(h >> 32);
     return 1;
