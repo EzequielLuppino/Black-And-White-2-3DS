@@ -16,6 +16,7 @@
  */
 #include "port_render2d.c"
 #include "rec_split32.h"
+#include <math.h>
 #ifndef RENDER2D_REPLAY_BARE
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,14 @@ static void SplitFrom32(NitroRender2DSplit *to, const uint8_t *from)
 
 /* ---- the wider screen's lists, as the take had them */
 static const State2D *sRecSt;
+static int sObjSignRec;   /* (REC_OBJSIGN=1, 2) */
+static uint16_t sDsOver[W * H], sChkOver[WMAX * H];
+static uint8_t sDsAlpha[W * H], sChkAlpha[WMAX * H];
+static int sDsValid;
+static uint16_t sGpuPic[256 * 256];
+static uint32_t sGpuKey;
+static int sGpuN;
+static short sGpuQ[128][8];
 static int sRecWidePictures;
 
 int NitroPort_WidePictures(void) { return sRecWidePictures; }
@@ -95,7 +104,7 @@ static unsigned sAbBad, sAbFirst = 0xFFFFFFFFu;
 static unsigned sFramesPerPlay = 0xFFFFFFFFu;   /* (set after the first play) */
 
 typedef struct RecStats {
-    unsigned frames, drawn, bad, unsynced, loose, alphaOld, myPartial, myLines, paths[6];
+    unsigned frames, drawn, bad, unsynced, loose, alphaOld, myPartial, myLines, paths[6], signed_, ownDraws, gpuSigned, gpuFallback;
     double takeUs, checkUs, drawUs, consoleTakeUs, consoleCheckUs, consoleDrawUs, consoleWallUs;
 } RecStats;
 
@@ -203,22 +212,127 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
             uint64_t c0 = sCheckTicks[0], d0 = sDrawTicks[0];
             uint16_t *under = sRecSplit.width > W ? sUnderW : sUnderD;
             int w, h, bad;
+            const uint16_t *chkOver;
+            const uint8_t *chkAlpha;
 
             memset(&r, 0, sizeof(r));
             memcpy(&r, p, n < sizeof(r) ? n : sizeof(r));
             {
                 unsigned part0 = NitroPort_Render2DPartial[0], lines0 = sObjLinesA;
 
+                int wideKept = (sObjSignRec == 2 || sObjSignRec == 3) && sRecSplit.width > W;
+
+                if (sObjSignRec && !wideKept) {
+                    NitroPort_Render2DObjSignRestore();
+                }
                 drawnNow = NitroPort_Render2DSplitIfChanged(0, under, &sRecSplit);
+                st->ownDraws += (unsigned)drawnNow;
+                if (wideKept) {
+                    /* (REC_OBJSIGN=2: as the console's wider canvas: the lines
+                     * drawn copied into the DS's own picture, the sign pasted
+                     * there, not taken off before the draw; the canvas checked
+                     * with that picture in its DS's columns) */
+                    int lo = 0, hi = -1, y;
+                    const uint8_t *mask = NULL;
+                    int origin = sRecSplit.origin, cw = sRecSplit.width;
+
+                    if (drawnNow || !sDsValid) {
+                        if (sDsValid) {
+                            NitroPort_Render2DLastLines(0, &lo, &hi, &mask);
+                        }
+                        if (hi < 0 || hi > H) {
+                            lo = 0;
+                            hi = H;
+                            mask = NULL;
+                        }
+                        NitroPort_Render2DObjSignLinesDrawn(mask, lo, hi);
+                        for (y = lo; y < hi; y++) {
+                            if (mask != NULL && !mask[y]) {
+                                continue;
+                            }
+                            memcpy(sDsOver + y * W, sRecSplit.over + y * cw + origin, W * 2);
+                            memcpy(sDsAlpha + y * W, sRecSplit.overAlpha + y * cw + origin, W);
+                        }
+                        sDsValid = 1;
+                    }
+                    if (sObjSignRec == 3) {
+                        /* (REC_OBJSIGN=3: the GPU's quads, drawn here as it
+                         * samples them, on the check's copy below) */
+                        static short q[128][8];
+
+                        sGpuN = NitroPort_Render2DObjSignGpu(sGpuPic, &sGpuKey, q, 128);
+                        if (sGpuN < 0) {
+                            st->gpuFallback++;
+                            if (NitroPort_Render2DObjSignPaste(sDsOver, sDsAlpha, NULL, W, 0, 1)) {
+                                st->signed_++;
+                                drawnNow = r.drawn & 1;
+                            }
+                        } else {
+                            NitroPort_Render2DObjSignRestore();
+                            memcpy(sGpuQ, q, sizeof(q));
+                            if (sGpuN > 0) {
+                                st->gpuSigned++;
+                                drawnNow = r.drawn & 1;
+                            }
+                        }
+                    } else if (NitroPort_Render2DObjSignPaste(sDsOver, sDsAlpha, NULL, W, 0, 1)) {
+                        st->signed_++;
+                        drawnNow = r.drawn & 1;
+                    }
+                    /* (the check's canvas: a copy with the DS's picture in it) */
+                    memcpy(sChkOver, sRecSplit.over, (size_t)cw * H * 2);
+                    memcpy(sChkAlpha, sRecSplit.overAlpha, (size_t)cw * H);
+                    for (y = 0; y < H; y++) {
+                        memcpy(sChkOver + y * cw + origin, sDsOver + y * W, W * 2);
+                        memcpy(sChkAlpha + y * cw + origin, sDsAlpha + y * W, W);
+                    }
+                    if (sObjSignRec == 3 && sGpuN > 0) {
+                        int k2, x;
+
+                        for (k2 = 0; k2 < sGpuN; k2++) {
+                            const short *g = sGpuQ[k2];
+
+                            for (y = g[1]; y < g[3]; y++) {
+                                int tv = (int)floor(g[5] + (y - g[1] + 0.5) * (double)(g[7] - g[5]) / (g[3] - g[1]));
+
+                                for (x = g[0]; x < g[2]; x++) {
+                                    int tu = (int)floor(g[4] + (x - g[0] + 0.5) * (double)(g[6] - g[4]) / (g[2] - g[0]));
+                                    uint16_t c = sGpuPic[tv * 256 + tu];
+
+                                    if (c & 0x8000) {
+                                        sChkOver[y * cw + origin + x] = c;
+                                        sChkAlpha[y * cw + origin + x] = 16;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (sObjSignRec) {
+                    /* (REC_OBJSIGN=1: the place name sign left out of the
+                     * picture, pasted over it, the console's picture its
+                     * check) */
+                    int pw = sRecSplit.width > W ? sRecSplit.width : W;
+
+                    if (NitroPort_Render2DObjSignPaste(sRecSplit.over, sRecSplit.overAlpha, NULL, pw,
+                                                       sRecSplit.width > W ? sRecSplit.origin : 0, 0)) {
+                        st->signed_++;
+                        drawnNow = r.drawn & 1;   /* (whether it drew isn't the check) */
+                    }
+                }
+                if (sObjSignRec) {
+                    drawnNow = r.drawn & 1;   /* (the sign's ways: the pixels are the check, not whether it drew) */
+                }
+                chkOver = wideKept ? sChkOver : sRecSplit.over;
+                chkAlpha = wideKept ? sChkAlpha : sRecSplit.overAlpha;
                 st->myPartial += NitroPort_Render2DPartial[0] != part0;
                 st->myLines += sObjLinesA != lines0;
             }
             w = sRecSplit.width > W ? sRecSplit.width : W;
             h = sRecSplit.height > H ? sRecSplit.height : H;
             mine.underHash = RecHash(under, (size_t)w * h * 2u);
-            mine.overHash = RecHash(sRecSplit.over, (size_t)w * h * 2u);
-            mine.alphaHash = r.alphaShown ? RecAlphaHash(sRecSplit.over, sRecSplit.overAlpha, (size_t)w * h)
-                                          : RecHash(sRecSplit.overAlpha, (size_t)w * h);
+            mine.overHash = RecHash(chkOver, (size_t)w * h * 2u);
+            mine.alphaHash = r.alphaShown ? RecAlphaHash(chkOver, chkAlpha, (size_t)w * h)
+                                          : RecHash(chkAlpha, (size_t)w * h);
             if (sAbPass && st->frames < 4096) {
                 uint32_t hu = RecHash(under, (size_t)w * h * 2u), ho = RecHash(sRecSplit.over, (size_t)w * h * 2u),
                          ha = RecAlphaHash(sRecSplit.over, sRecSplit.overAlpha, (size_t)w * h);
@@ -324,6 +438,10 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
 unsigned long rec_entry(const uint8_t *data, unsigned long size)
 {
     RecStats st;
+#ifdef OBJSIGN_ON
+    sObjSignRec = 3;
+    NitroPort_Render2DObjSigns(1);
+#endif
 
     memset(&st, 0, sizeof(st));
     return Play(data, size, &st);
@@ -364,6 +482,10 @@ int main(int argc, char **argv)
     }
     fclose(f);
     NitroPort_Render2DSetClock(HostClock);
+    if (getenv("REC_OBJSIGN") != NULL && atoi(getenv("REC_OBJSIGN")) != 0) {
+        sObjSignRec = atoi(getenv("REC_OBJSIGN"));
+        NitroPort_Render2DObjSigns(1);
+    }
     if (getenv("REC_AB") != NULL) {
         /* (REC_AB=1: the old way's pictures, then the shortcuts', compared
          * frame by frame: under, over, and the alphas of over's shown
@@ -400,7 +522,7 @@ int main(int argc, char **argv)
     }
     printf("frames %u, drawn %u (partial %u, sprites' lines %u, sprites only %u, alphas %u, BLDY %u), differing %u (%u before a whole picture, of them %u differing; %u alphas differing, an older recording's: all pixels')\n",
            st.frames, st.drawn, st.paths[1], st.paths[2], st.paths[3], st.paths[4], st.paths[5], st.bad, st.unsynced, st.loose, st.alphaOld);
-    printf("here: partial %u, sprites' lines %u\n", st.myPartial, st.myLines);
+    printf("here: partial %u, sprites' lines %u; the place name sign pasted on %u; drawn here %u; the GPU's sign on %u, pasted instead %u\n", st.myPartial, st.myLines, st.signed_, st.ownDraws, st.gpuSigned, st.gpuFallback);
     printf("console (one play), ms a take+draw: take %.2f check %.2f draw %.2f (wall %.2f)\n",
            st.consoleTakeUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleCheckUs / 1000.0 / (st.frames ? st.frames : 1),
            st.consoleDrawUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleWallUs / 1000.0 / (st.frames ? st.frames : 1));

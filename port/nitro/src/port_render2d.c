@@ -8754,6 +8754,892 @@ static void RecTake(const State2D *st, uint64_t ticks);
  * registers', palettes' and OAM's copies; the wider screen's lists; the
  * maps (TakeMaps' map runs); their tiles (its entries' walk and the tiles'
  * runs). And the takes, map entries walked and tile runs taken) */
+/* ------------------------------------------------- the place name sign, BW2's
+ * Black 2's place name sign (walking from a route into a town and back) is
+ * BG3 shown only inside the OBJ window, the window's sprites sliding with the
+ * name's own sprites over it. Each of its frames had engine A drawn again on
+ * ~70 lines, 12-17 ms on an Old 3DS, and the 3D lost a third of its pictures
+ * as it slid (2026-12-30: with it not drawn again, the crossings' stutters
+ * halved, the scenes left out 140 to 10). With NitroPort_Render2DObjSigns
+ * on, a state taken with it (ObjSignOf) is drawn without it: BG3, the
+ * sprites and the OBJ window off, all sprites hidden, so the picture stays
+ * the same as it slides; the sign is pasted over the picture's layers in
+ * front of the 3D afterwards (NitroPort_Render2DObjSignPaste), and taken off
+ * before the next draw (NitroPort_Render2DObjSignRestore). It's in front of
+ * everything else shown, opaque: what the DS shows there. */
+static volatile int sObjSignsOn;
+static struct {
+    int on;          /* (the last take's was one: the state below) */
+    u8 io[0x60];
+    u8 oam[0x400];
+    u8 pltt[0x400];
+} sObjSign;
+static uint32_t sObjSignTakes;
+
+void NitroPort_Render2DObjSigns(int on)
+{
+    __atomic_store_n(&sObjSignsOn, on != 0, __ATOMIC_RELEASE);
+}
+
+/* (a sprite's DS place, as OAM has it: x -256 to 255, y -128 to 191 where
+ * it goes round; its size) */
+static void ObjSignBox(u16 a0, u16 a1, int *x, int *y, int *w, int *h)
+{
+    int shape = (a0 >> 14) & 3, size = (a1 >> 14) & 3;
+
+    *w = sObjSize[shape][size][0];
+    *h = sObjSize[shape][size][1];
+    *x = a1 & 0x1FF;
+    if (*x >= 256) {
+        *x -= 512;
+    }
+    *y = a0 & 0xFF;
+    if (*y + *h > 256) {
+        *y -= 256;
+    }
+}
+
+/* Whether a taken state (its registers and OAM) shows the sign so: the OBJ
+ * window the only window, outside it everything shown but BG3, inside it
+ * BG3 too; no colour effect, no mosaic, no H-blank effect (the caller's);
+ * BG3 a text BG of 256 x 256 (no extended palettes), every layer shown in
+ * front of it empty (the 3D not), and every sprite on the DS's screen a
+ * window's or a normal one (not affine, no mosaic, no extended palettes)
+ * whole on it, the normal ones in front of BG3. */
+static int ObjSignOf(const u8 *io, const u8 *oam)
+{
+    u32 dispcnt = Rd32(io, 0);
+    u16 winout = Rd16(io, 0x4A), bldcnt = Rd16(io, 0x50), bg3 = Rd16(io, 0x0E);
+    int out = winout & 0x3F, objw = (winout >> 8) & 0x3F, p3 = bg3 & 3, bg, k;
+
+    if ((dispcnt & 0xE000) != 0x8000 || (dispcnt & 0x1808) != 0x1808 || (dispcnt & 7) != 0 ||
+        ((dispcnt >> 16) & 3) != 1 || (out & 0x08) || !(out & 0x10) || objw != (out | 0x08) || (bldcnt & 0xC0) != 0 ||
+        (bg3 & 0xC040) != 0 || ((bg3 & 0x80) && (dispcnt & 0x40000000u))) {
+        return 0;
+    }
+    for (bg = 0; bg < 3; bg++) {
+        u16 cnt = Rd16(io, 8 + bg * 2);
+
+        if (!(dispcnt & (0x100u << bg)) || !(out & (1 << bg)) || (int)(cnt & 3) > p3) {
+            continue;   /* (not shown, or behind it) */
+        }
+        if (bg == 0 || BgTextRowsShown(io, NitroPort_BgVram, bg) != 0) {
+            return 0;   /* (the 3D, or something, in front of it) */
+        }
+    }
+    for (k = 0; k < 128; k++) {
+        u16 a0 = Rd16(oam, (u32)k * 8), a1 = Rd16(oam, (u32)k * 8 + 2), a2 = Rd16(oam, (u32)k * 8 + 4);
+        int mode = (a0 >> 10) & 3, x, y, w, h;
+
+        if (!(a0 & 0x100) && (a0 & 0x200)) {
+            continue;   /* (hidden) */
+        }
+        if ((a0 & 0x100) || ((a0 >> 14) & 3) == 3) {
+            return 0;
+        }
+        ObjSignBox(a0, a1, &x, &y, &w, &h);
+        if (x >= W || x + w <= 0 || y >= H || y + h <= 0) {
+            continue;   /* (off the screen) */
+        }
+        if (mode == 1 || mode == 3 || (a0 & 0x1000) || ((a0 & 0x2000) && (dispcnt & 0x80000000u)) || x < 0 ||
+            x + w > W || (mode == 0 && (int)((a2 >> 10) & 3) > p3)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* (NitroPort_Render2DTakeState, engine A) The state taken: when it's the
+ * sign, kept, and the copy the picture is drawn from left without it. */
+static void ObjSignTake(State2D *st)
+{
+    int k;
+
+    sObjSign.on = __atomic_load_n(&sObjSignsOn, __ATOMIC_ACQUIRE) && !st->lines && ObjSignOf(st->io, st->oam);
+    if (!sObjSign.on) {
+        return;
+    }
+    memcpy(sObjSign.io, st->io, sizeof(sObjSign.io));
+    memcpy(sObjSign.oam, st->oam, sizeof(sObjSign.oam));
+    memcpy(sObjSign.pltt, st->pltt, sizeof(sObjSign.pltt));
+    sObjSignTakes++;
+    st->io[1] &= (u8)~0x98;   /* (DISPCNT: BG3, the sprites and the OBJ window off) */
+    for (k = 0; k < 128; k++) {
+        st->oam[k * 8] = 0;
+        st->oam[k * 8 + 1] = 0x02;   /* (hidden) */
+        st->oam[k * 8 + 2] = 0;
+        st->oam[k * 8 + 3] = 0;
+        st->oam[k * 8 + 4] = 0;
+        st->oam[k * 8 + 5] = 0;
+    }
+}
+
+/* (RecTake: a recording has the state as the game set it) */
+static void ObjSignUnpatch(State2D *st, int back)
+{
+    static u8 io[0x60], oam[0x400];
+
+    if (!sObjSign.on) {
+        return;
+    }
+    if (!back) {
+        memcpy(io, st->io, sizeof(io));
+        memcpy(oam, st->oam, sizeof(oam));
+        memcpy(st->io, sObjSign.io, sizeof(io));
+        memcpy(st->oam, sObjSign.oam, sizeof(oam));
+    } else {
+        memcpy(st->io, io, sizeof(io));
+        memcpy(st->oam, oam, sizeof(oam));
+    }
+}
+
+/* (NitroPort_Render2DObjSignPaste) A sprite of the sign: its place and
+ * size, flips, 8 bits a pixel, its tiles' address and palette. */
+typedef struct {
+    short x, y, w, h;
+    u8 hflip, vflip, bpp8;
+    u16 pal;     /* (its first colour's index: 16 a palette, 4 bits a pixel) */
+    u32 tile;    /* (its first tile's address) */
+    u32 rowStep; /* (from a row of its tiles to the next) */
+} SignObj;
+
+static void ObjSignObjOf(u32 dispcnt, u16 a0, u16 a1, u16 a2, SignObj *o)
+{
+    int x, y, w, h;
+
+    ObjSignBox(a0, a1, &x, &y, &w, &h);
+    o->x = (short)x;
+    o->y = (short)y;
+    o->w = (short)w;
+    o->h = (short)h;
+    o->hflip = (a1 & 0x1000) != 0;
+    o->vflip = (a1 & 0x2000) != 0;
+    o->bpp8 = (a0 & 0x2000) != 0;
+    o->pal = o->bpp8 ? 0 : (u16)((a2 >> 12) << 4);
+    if (dispcnt & 0x10) {   /* (1D) */
+        o->tile = (u32)(a2 & 0x3FF) * (32u << ((dispcnt >> 20) & 3));
+        o->rowStep = (u32)(w >> 3) * (o->bpp8 ? 64u : 32u);
+    } else {
+        o->tile = (u32)(a2 & 0x3FF) * 32u;
+        o->rowStep = 1024u;
+    }
+}
+
+/* A sprite's pixels on line y (on it): each one's palette index into
+ * out[x] (0 clear), from where it starts on the screen; the DS's columns
+ * only. Returns the first column, *end the last + 1. */
+static int ObjSignRow(const SignObj *o, int y, u8 *out, int *end)
+{
+    int ty = o->vflip ? o->h - 1 - (y - o->y) : y - o->y;
+    int x0 = o->x < 0 ? 0 : o->x, x1 = o->x + o->w > W ? W : o->x + o->w, x;
+    u32 row = o->tile + (u32)(ty >> 3) * o->rowStep + (u32)(ty & 7) * (o->bpp8 ? 8u : 4u);
+
+    for (x = x0; x < x1;) {
+        int tx = o->hflip ? o->w - 1 - (x - o->x) : x - o->x;
+        u32 addr = row + (u32)(tx >> 3) * (o->bpp8 ? 64u : 32u);
+        int n = o->hflip ? (tx & 7) + 1 : 8 - (tx & 7), i;
+
+        if (n > x1 - x) {
+            n = x1 - x;
+        }
+        if (o->bpp8) {
+            for (i = 0; i < n; i++, tx += o->hflip ? -1 : 1) {
+                out[x + i] = NitroPort_ObjVram[(addr + (u32)(tx & 7)) & 0x3FFFFu];
+            }
+        } else {
+            u32 bits = (u32)NitroPort_ObjVram[addr & 0x3FFFFu] | (u32)NitroPort_ObjVram[(addr + 1u) & 0x3FFFFu] << 8 |
+                       (u32)NitroPort_ObjVram[(addr + 2u) & 0x3FFFFu] << 16 |
+                       (u32)NitroPort_ObjVram[(addr + 3u) & 0x3FFFFu] << 24;
+
+            for (i = 0; i < n; i++, tx += o->hflip ? -1 : 1) {
+                out[x + i] = (u8)((bits >> ((tx & 7) * 4)) & 15u);
+            }
+        }
+        x += n;
+    }
+    *end = x1;
+    return x0;
+}
+
+/* The rows the sign was pasted on and what they had: the layers in front
+ * of the 3D (and, the replay's check, behind it) of the DS's 256 columns at
+ * origin in a canvas width wide. */
+static struct {
+    u16 *over, *under;
+    u8 *alpha;
+    int width, origin;
+    u8 row[H];
+    u16 overWas[H][W], underWas[H][W];
+    u8 alphaWas[H][W];
+} sObjSignPasted;
+uint32_t NitroPort_Render2DObjSignPastes;
+
+void NitroPort_Render2DObjSignRestore(void)
+{
+    int y;
+
+    if (sObjSignPasted.over == NULL) {
+        return;
+    }
+    for (y = 0; y < H; y++) {
+        size_t at = (size_t)y * sObjSignPasted.width + sObjSignPasted.origin;
+
+        if (!sObjSignPasted.row[y]) {
+            continue;
+        }
+        memcpy(sObjSignPasted.over + at, sObjSignPasted.overWas[y], W * 2);
+        memcpy(sObjSignPasted.alpha + at, sObjSignPasted.alphaWas[y], W);
+        if (sObjSignPasted.under != NULL) {
+            memcpy(sObjSignPasted.under + at, sObjSignPasted.underWas[y], W * 2);
+        }
+        sObjSignPasted.row[y] = 0;
+    }
+    sObjSignPasted.over = NULL;
+}
+
+/* (NitroPort_Render2DObjSignPaste) The sign as last worked out, each row's
+ * pixels (have: shown; col their colours), and what it was worked out
+ * from, hashed (ObjSignKey): pasted again as it is while that's the same,
+ * the sign at rest most of the time it's up. */
+static struct {
+    int valid;
+    u32 key;
+    u8 row[H];
+    u8 have[H][W];
+    u16 col[H][W];
+} sObjSignLast;
+uint32_t NitroPort_Render2DObjSignReused;
+
+static u32 ObjSignHash(u32 h, const u8 *p, u32 n)
+{
+    u32 i;
+
+    for (i = 0; i + 4 <= n; i += 4) {
+        h = (h ^ Rd32(p, i)) * 16777619u;
+    }
+    return h;
+}
+
+/* What the sign shows is worked out from: its registers, OAM, palettes,
+ * BG3's map and the tiles on it, the sprites' tiles. */
+static u32 ObjSignKey(void)
+{
+    const u8 *io = sObjSign.io;
+    u32 dispcnt = Rd32(io, 0);
+    u16 bg3 = Rd16(io, 0x0E);
+    u32 map = ((bg3 >> 8) & 0x1F) * 0x800u + ((dispcnt >> 27) & 7) * 0x10000u;
+    u32 chr = ((bg3 >> 2) & 0xF) * 0x4000u + ((dispcnt >> 24) & 7) * 0x10000u;
+    u32 bytes = (bg3 & 0x80) ? 64u : 32u, h = 2166136261u, last = 0x400, i;
+
+    h = ObjSignHash(h, io, sizeof(sObjSign.io));
+    h = ObjSignHash(h, sObjSign.oam, sizeof(sObjSign.oam));
+    h = ObjSignHash(h, sObjSign.pltt, sizeof(sObjSign.pltt));
+    for (i = 0; i < 1024; i++) {
+        u32 entry = Rd16(NitroPort_BgVram, (map + i * 2u) & 0x7FFFFu), tile = entry & 0x3FF;
+
+        h = (h ^ entry) * 16777619u;
+        if (tile != last) {
+            u32 at = (chr + tile * bytes) & 0x7FFFFu;
+
+            last = tile;
+            h = ObjSignHash(h, NitroPort_BgVram + at, at + bytes <= 0x80000u ? bytes : 0x80000u - at);
+        }
+    }
+    for (i = 0; i < 128; i++) {
+        u16 a0 = Rd16(sObjSign.oam, i * 8), a1 = Rd16(sObjSign.oam, i * 8 + 2), a2 = Rd16(sObjSign.oam, i * 8 + 4);
+        int mode = (a0 >> 10) & 3;
+        SignObj o;
+        int ty;
+
+        if (((a0 & 0x200) && !(a0 & 0x100)) || (mode != 0 && mode != 2)) {
+            continue;
+        }
+        ObjSignObjOf(dispcnt, a0, a1, a2, &o);
+        if (o.x >= W || o.x + o.w <= 0 || o.y >= H || o.y + o.h <= 0) {
+            continue;
+        }
+        /* (each row of its tiles: as wide as it, 8 lines) */
+        for (ty = 0; ty < o.h; ty += 8) {
+            u32 at = (o.tile + (u32)(ty >> 3) * o.rowStep) & 0x3FFFFu, n = (u32)(o.w >> 3) * (o.bpp8 ? 64u : 32u);
+
+            h = ObjSignHash(h, NitroPort_ObjVram + at, at + n <= 0x40000u ? n : 0x40000u - at);
+        }
+    }
+    return h;
+}
+
+/* (the sign as last worked out, pasted again) */
+static void ObjSignPasteLast(uint16_t *over, uint8_t *alpha, uint16_t *under, int width, int origin)
+{
+    int y, x;
+
+    for (y = 0; y < H; y++) {
+        size_t at = (size_t)y * width + origin;
+        const u8 *have = sObjSignLast.have[y];
+        const u16 *col = sObjSignLast.col[y];
+
+        if (!sObjSignLast.row[y]) {
+            continue;
+        }
+        memcpy(sObjSignPasted.overWas[y], over + at, W * 2);
+        memcpy(sObjSignPasted.alphaWas[y], alpha + at, W);
+        if (under != NULL) {
+            memcpy(sObjSignPasted.underWas[y], under + at, W * 2);
+        }
+        sObjSignPasted.row[y] = 1;
+        for (x = 0; x < W; x++) {
+            if (have[x]) {
+                over[at + x] = (u16)(col[x] | OPAQUE);
+                alpha[at + x] = 16;
+                if (under != NULL) {
+                    under[at + x] = col[x];
+                }
+            }
+        }
+    }
+}
+
+void NitroPort_Render2DObjSignLinesDrawn(const uint8_t *mask, int lo, int hi)
+{
+    int y;
+
+    if (sObjSignPasted.over == NULL) {
+        return;
+    }
+    for (y = lo < 0 ? 0 : lo; y < hi && y < H; y++) {
+        if (mask == NULL || mask[y]) {
+            sObjSignPasted.row[y] = 0;   /* (drawn over: the picture's own again, nothing to take off) */
+        }
+    }
+}
+
+int NitroPort_Render2DObjSignPaste(uint16_t *over, uint8_t *alpha, uint16_t *under, int width, int origin, int kept)
+{
+    const u8 *io = sObjSign.io;
+    u32 dispcnt = Rd32(io, 0);
+    u16 bg3 = Rd16(io, 0x0E);
+    u32 map = ((bg3 >> 8) & 0x1F) * 0x800u + ((dispcnt >> 27) & 7) * 0x10000u;
+    u32 chr = ((bg3 >> 2) & 0xF) * 0x4000u + ((dispcnt >> 24) & 7) * 0x10000u;
+    int hofs = Rd16(io, 0x1C) & 0x1FF, vofs = Rd16(io, 0x1E) & 0x1FF, bpp8 = (bg3 & 0x80) != 0;
+    int k, y, nWin = 0, nObj = 0, any = 0, yLo = H, yHi = 0;
+    static SignObj wins[128], objs[128];
+    u8 win[W], have[W], idx[W];
+    u16 col[W];
+    const u8 *objPltt = sObjSign.pltt + 0x200;
+
+    if (width < W) {
+        width = W;
+    }
+    if (kept && sObjSign.on && sObjSignPasted.over == over && sObjSignPasted.alpha == alpha &&
+        sObjSignPasted.under == under && sObjSignPasted.width == width && sObjSignPasted.origin == origin &&
+        sObjSignLast.valid && sObjSignLast.key == ObjSignKey()) {
+        /* (the picture kept since the paste but its lines drawn over,
+         * NitroPort_Render2DObjSignLinesDrawn, and the same sign: pasted
+         * again on those alone) */
+        int y, again = 0;
+
+        for (y = 0; y < H; y++) {
+            size_t at = (size_t)y * width + origin;
+            int x;
+
+            if (!sObjSignLast.row[y] || sObjSignPasted.row[y]) {
+                continue;
+            }
+            memcpy(sObjSignPasted.overWas[y], over + at, W * 2);
+            memcpy(sObjSignPasted.alphaWas[y], alpha + at, W);
+            if (under != NULL) {
+                memcpy(sObjSignPasted.underWas[y], under + at, W * 2);
+            }
+            sObjSignPasted.row[y] = 1;
+            for (x = 0; x < W; x++) {
+                if (sObjSignLast.have[y][x]) {
+                    over[at + x] = (u16)(sObjSignLast.col[y][x] | OPAQUE);
+                    alpha[at + x] = 16;
+                    if (under != NULL) {
+                        under[at + x] = sObjSignLast.col[y][x];
+                    }
+                }
+            }
+            again = 1;
+        }
+        NitroPort_Render2DObjSignReused++;
+        return again ? 1 : 2;
+    }
+    NitroPort_Render2DObjSignRestore();
+    if (!sObjSign.on || over == NULL || alpha == NULL) {
+        return 0;
+    }
+    sObjSignPasted.over = over;
+    sObjSignPasted.alpha = alpha;
+    sObjSignPasted.under = under;
+    sObjSignPasted.width = width;
+    sObjSignPasted.origin = origin;
+    {
+        u32 key = ObjSignKey();
+
+        if (sObjSignLast.valid && sObjSignLast.key == key) {
+            ObjSignPasteLast(over, alpha, under, width, origin);
+            NitroPort_Render2DObjSignReused++;
+            return 2;   /* (the same as before) */
+        }
+        sObjSignLast.key = key;
+        sObjSignLast.valid = 1;
+        memset(sObjSignLast.row, 0, sizeof(sObjSignLast.row));
+    }
+    /* (the window's sprites, and the normal ones front to back: by
+     * priority, then by number; those on the screen) */
+    for (k = 0; k < 4; k++) {
+        int i;
+
+        for (i = 0; i < 128; i++) {
+            u16 a0 = Rd16(sObjSign.oam, (u32)i * 8), a1 = Rd16(sObjSign.oam, (u32)i * 8 + 2),
+                a2 = Rd16(sObjSign.oam, (u32)i * 8 + 4);
+            int mode = (a0 >> 10) & 3;
+            SignObj o;
+
+            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k)) {
+                continue;
+            }
+            ObjSignObjOf(dispcnt, a0, a1, a2, &o);
+            if (o.x >= W || o.x + o.w <= 0 || o.y >= H || o.y + o.h <= 0) {
+                continue;
+            }
+            if (mode == 2) {
+                wins[nWin++] = o;
+            } else {
+                objs[nObj++] = o;
+            }
+            if (o.y < yLo) {
+                yLo = o.y < 0 ? 0 : o.y;
+            }
+            if (o.y + o.h > yHi) {
+                yHi = o.y + o.h > H ? H : o.y + o.h;
+            }
+        }
+    }
+    for (y = yLo; y < yHi; y++) {
+        int x, x0, x1, lineAny = 0, winLo = W, winHi = 0;
+
+        /* (the window: where its sprites have a pixel) */
+        for (k = 0; k < nWin; k++) {
+            const SignObj *o = &wins[k];
+
+            if (y < o->y || y >= o->y + o->h) {
+                continue;
+            }
+            if (winLo > winHi) {
+                memset(win, 0, sizeof(win));
+            }
+            x0 = ObjSignRow(o, y, idx, &x1);
+            for (x = x0; x < x1; x++) {
+                win[x] |= idx[x] != 0;
+            }
+            if (x0 < winLo) {
+                winLo = x0;
+            }
+            if (x1 > winHi) {
+                winHi = x1;
+            }
+        }
+        memset(have, 0, sizeof(have));
+        /* (the normal ones: the first to have a pixel shows it) */
+        for (k = 0; k < nObj; k++) {
+            const SignObj *o = &objs[k];
+
+            if (y < o->y || y >= o->y + o->h) {
+                continue;
+            }
+            x0 = ObjSignRow(o, y, idx, &x1);
+            for (x = x0; x < x1; x++) {
+                if (!have[x] && idx[x] != 0) {
+                    col[x] = PlttColor(objPltt, o->bpp8 ? idx[x] : o->pal + idx[x]);
+                    have[x] = 1;
+                    lineAny = 1;
+                }
+            }
+        }
+        /* (BG3 inside the window, a tile's row at a time) */
+        if (winLo < winHi) {
+            int ty = (y + vofs) & 255;
+            u32 mapRow = map + (u32)(ty >> 3) * 64u;
+
+            for (x = winLo; x < winHi;) {
+                int tx = (x + hofs) & 255, n = 8 - (tx & 7), i;
+                u32 entry = Rd16(NitroPort_BgVram, (mapRow + (u32)(tx >> 3) * 2u) & 0x7FFFFu), tile = entry & 0x3FF;
+                int py = (entry & 0x800) ? 7 - (ty & 7) : (ty & 7), flip = (entry & 0x400) ? 7 : 0;
+
+                if (n > winHi - x) {
+                    n = winHi - x;
+                }
+                if (bpp8) {
+                    const u8 *c = NitroPort_BgVram + ((chr + tile * 64u + (u32)py * 8u) & 0x7FFF8u);
+
+                    for (i = 0; i < n; i++) {
+                        u32 index = c[((tx & 7) + i) ^ flip];
+
+                        if (index != 0 && win[x + i] && !have[x + i]) {
+                            col[x + i] = PlttColor(sObjSign.pltt, index);
+                            have[x + i] = 1;
+                            lineAny = 1;
+                        }
+                    }
+                } else {
+                    u32 bits = Rd32(NitroPort_BgVram, (chr + tile * 32u + (u32)py * 4u) & 0x7FFFCu);
+                    u32 pal = (entry >> 12) << 4;
+
+                    if (bits != 0) {
+                        for (i = 0; i < n; i++) {
+                            u32 index = (bits >> ((((tx & 7) + i) ^ flip) * 4)) & 15u;
+
+                            if (index != 0 && win[x + i] && !have[x + i]) {
+                                col[x + i] = PlttColor(sObjSign.pltt, pal + index);
+                                have[x + i] = 1;
+                                lineAny = 1;
+                            }
+                        }
+                    }
+                }
+                x += n;
+            }
+        }
+        if (!lineAny) {
+            continue;
+        }
+        {
+            size_t at = (size_t)y * width + origin;
+
+            memcpy(sObjSignPasted.overWas[y], over + at, W * 2);
+            memcpy(sObjSignPasted.alphaWas[y], alpha + at, W);
+            if (under != NULL) {
+                memcpy(sObjSignPasted.underWas[y], under + at, W * 2);
+            }
+            sObjSignPasted.row[y] = 1;
+            for (x = 0; x < W; x++) {
+                if (have[x]) {
+                    over[at + x] = (u16)(col[x] | OPAQUE);
+                    alpha[at + x] = 16;
+                    if (under != NULL) {
+                        under[at + x] = col[x];
+                    }
+                }
+            }
+            sObjSignLast.row[y] = 1;
+            memcpy(sObjSignLast.have[y], have, W);
+            memcpy(sObjSignLast.col[y], col, W * 2);
+            any = 1;
+        }
+    }
+    NitroPort_Render2DObjSignPastes += (uint32_t)any;
+    return 1;
+}
+
+
+/* ------------------------------------------- the sign drawn by the GPU
+ * (NitroPort_Render2DObjSignGpu) Pasted, the sign still changed the
+ * picture each frame it slid: the picture's layers in front of the 3D
+ * converted for the GPU again, ~1 ms a frame, and the paste ~0.85 ms
+ * (2026-12-30). Drawn by the GPU, the picture stays the same: BG3 inside
+ * the window as quads of its picture, one a window's sprite (each a
+ * rectangle with every pixel shown), and the normal sprites as quads of
+ * their pixels, in the same picture's rows SIGN_ATLAS_Y0 to _Y1 - 1 (no
+ * window there), back to front. */
+#define SIGN_ATLAS_Y0 64
+#define SIGN_ATLAS_Y1 160
+static struct {
+    u32 key;
+    int ok;                /* (drawn so: the windows rectangles, the sprites fitting) */
+    short ax[128], ay[128];  /* (each normal sprite's place in the picture, by its order) */
+    /* (the window's quads as last worked out, and what from: its sprites'
+     * attributes, the content's key) */
+    int winValid, nWin, winQuads;
+    u32 winKey;
+    u16 winAttr[128][3];
+    short winQ[128][8];
+} sObjSignGpu;
+
+int NitroPort_Render2DObjSignGpu(uint16_t *pic, uint32_t *key, short (*q)[8], int max)
+{
+    const u8 *io = sObjSign.io;
+    u32 dispcnt = Rd32(io, 0);
+    u16 bg3 = Rd16(io, 0x0E);
+    static SignObj wins[128], objs[128];
+    static u16 attr[128][3], winAttr[128][3];
+    int nWin = 0, nObj = 0, k, i, n = 0;
+    u32 h = 2166136261u;
+
+    if (!sObjSign.on) {
+        return -1;
+    }
+    /* (its sprites as the paste takes them: the window's, and the normal
+     * ones front to back) */
+    for (k = 0; k < 4; k++) {
+        for (i = 0; i < 128; i++) {
+            u16 a0 = Rd16(sObjSign.oam, (u32)i * 8), a1 = Rd16(sObjSign.oam, (u32)i * 8 + 2),
+                a2 = Rd16(sObjSign.oam, (u32)i * 8 + 4);
+            int mode = (a0 >> 10) & 3;
+            SignObj o;
+
+            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k)) {
+                continue;
+            }
+            ObjSignObjOf(dispcnt, a0, a1, a2, &o);
+            /* (those on the screen, and those near it, above or to the
+             * side: the sign's sliding in, which come on one by one, its
+             * picture the same all the while; not those parked below it) */
+            if (o.x >= W + 64 || o.x + o.w <= -64 || o.y >= H || o.y + o.h <= -64) {
+                continue;
+            }
+            /* (what it shows, not where: its attributes but its place) */
+            h = (h ^ ((u32)(a0 & 0xFF00) | (u32)(a1 & 0xFE00) << 16)) * 16777619u;
+            h = (h ^ a2) * 16777619u;
+            {
+                int ty;
+
+                for (ty = 0; ty < o.h; ty += 8) {
+                    u32 at = (o.tile + (u32)(ty >> 3) * o.rowStep) & 0x3FFFFu,
+                        nb = (u32)(o.w >> 3) * (o.bpp8 ? 64u : 32u);
+
+                    h = ObjSignHash(h, NitroPort_ObjVram + at, at + nb <= 0x40000u ? nb : 0x40000u - at);
+                }
+            }
+            if (mode == 2) {
+                winAttr[nWin][0] = a0;
+                winAttr[nWin][1] = a1;
+                winAttr[nWin][2] = a2;
+                wins[nWin++] = o;
+            } else {
+                attr[nObj][0] = a0;
+                attr[nObj][1] = a1;
+                attr[nObj][2] = a2;
+                objs[nObj++] = o;
+            }
+        }
+    }
+    /* (and BG3: its registers, map, tiles; the palettes) */
+    h = ObjSignHash(h, io + 0x08, 8);
+    h = ObjSignHash(h, io + 0x1C, 4);
+    h = (h ^ (dispcnt & 0x3F000010u)) * 16777619u;
+    h = ObjSignHash(h, sObjSign.pltt, sizeof(sObjSign.pltt));
+    {
+        u32 map = ((bg3 >> 8) & 0x1F) * 0x800u + ((dispcnt >> 27) & 7) * 0x10000u;
+        u32 chr = ((bg3 >> 2) & 0xF) * 0x4000u + ((dispcnt >> 24) & 7) * 0x10000u;
+        u32 bytes = (bg3 & 0x80) ? 64u : 32u, last = 0x400;
+
+        for (i = 0; i < 1024; i++) {
+            u32 entry = Rd16(NitroPort_BgVram, (map + (u32)i * 2u) & 0x7FFFFu), tile = entry & 0x3FF;
+
+            h = (h ^ entry) * 16777619u;
+            if (tile != last) {
+                u32 at = (chr + tile * bytes) & 0x7FFFFu;
+
+                last = tile;
+                h = ObjSignHash(h, NitroPort_BgVram + at, at + bytes <= 0x80000u ? bytes : 0x80000u - at);
+            }
+        }
+    }
+    h = h == 0 ? 1 : h;
+    if (h != *key || h != sObjSignGpu.key) {
+        /* (its picture made again: the windows checked, the sprites
+         * placed, BG3 and the sprites' pixels) */
+        int x, y, shelfX = 0, shelfY = SIGN_ATLAS_Y0, shelfH = 0, hofs = Rd16(io, 0x1C) & 0x1FF,
+                  vofs = Rd16(io, 0x1E) & 0x1FF, bpp8 = (bg3 & 0x80) != 0;
+        u32 map = ((bg3 >> 8) & 0x1F) * 0x800u + ((dispcnt >> 27) & 7) * 0x10000u;
+        u32 chr = ((bg3 >> 2) & 0xF) * 0x4000u + ((dispcnt >> 24) & 7) * 0x10000u;
+        u8 idx[W];
+
+        sObjSignGpu.key = h;
+        sObjSignGpu.ok = 1;
+        for (k = 0; k < nObj && sObjSignGpu.ok; k++) {
+            if (shelfX + objs[k].w > W) {
+                shelfX = 0;
+                shelfY += shelfH;
+                shelfH = 0;
+            }
+            if (shelfY + objs[k].h > SIGN_ATLAS_Y1) {
+                sObjSignGpu.ok = 0;   /* (too many to fit) */
+                break;
+            }
+            sObjSignGpu.ax[k] = (short)shelfX;
+            sObjSignGpu.ay[k] = (short)shelfY;
+            shelfX += objs[k].w;
+            if (objs[k].h > shelfH) {
+                shelfH = objs[k].h;
+            }
+        }
+        if (sObjSignGpu.ok) {
+            memset(pic, 0, 256u * 256u * 2u);
+            for (y = 0; y < H; y++) {
+                int ty = (y + vofs) & 255;
+                u32 mapRow = map + (u32)(ty >> 3) * 64u;
+
+                if (y >= SIGN_ATLAS_Y0 && y < SIGN_ATLAS_Y1) {
+                    continue;
+                }
+                for (x = 0; x < W; x++) {
+                    int tx = (x + hofs) & 255;
+                    u32 entry = Rd16(NitroPort_BgVram, (mapRow + (u32)(tx >> 3) * 2u) & 0x7FFFFu), tile = entry & 0x3FF,
+                        index;
+                    int px = (entry & 0x400) ? 7 - (tx & 7) : (tx & 7), py = (entry & 0x800) ? 7 - (ty & 7) : (ty & 7);
+
+                    if (bpp8) {
+                        index = NitroPort_BgVram[(chr + tile * 64u + (u32)py * 8u + (u32)px) & 0x7FFFFu];
+                    } else {
+                        u8 pair = NitroPort_BgVram[(chr + tile * 32u + (u32)py * 4u + (u32)(px >> 1)) & 0x7FFFFu];
+
+                        index = (px & 1) ? (u32)(pair >> 4) : (u32)(pair & 15);
+                        if (index != 0) {
+                            index += (entry >> 12) << 4;
+                        }
+                    }
+                    if (index != 0) {
+                        pic[y * 256 + x] = (u16)(PlttColor(sObjSign.pltt, index) | OPAQUE);
+                    }
+                }
+            }
+            /* (the sprites' pixels unflipped, each at its place) */
+            for (k = 0; k < nObj; k++) {
+                SignObj o = objs[k];
+                int ty;
+
+                o.hflip = o.vflip = 0;
+                o.x = 0;
+                for (ty = 0; ty < o.h; ty++) {
+                    int x0, x1;
+
+                    o.y = (short)-ty;   /* (its row ty on line 0) */
+                    x0 = ObjSignRow(&o, 0, idx, &x1);
+                    for (x = x0; x < x1; x++) {
+                        if (idx[x] != 0) {
+                            pic[(sObjSignGpu.ay[k] + ty) * 256 + sObjSignGpu.ax[k] + x] =
+                                (u16)(PlttColor(sObjSign.pltt + 0x200, o.bpp8 ? idx[x] : o.pal + idx[x]) | OPAQUE);
+                        }
+                    }
+                }
+            }
+        }
+        *key = h;
+    }
+    if (!sObjSignGpu.ok) {
+        return -1;
+    }
+    /* (the quads: BG3 in each window's rectangle, then the sprites back
+     * to front) */
+    if (sObjSignGpu.winValid && sObjSignGpu.winKey == h && sObjSignGpu.nWin == nWin &&
+        memcmp(sObjSignGpu.winAttr, winAttr, (size_t)nWin * sizeof(winAttr[0])) == 0 &&
+        sObjSignGpu.winQuads <= max) {
+        /* (the window's sprites where they were, the same: its quads again) */
+        memcpy(q, sObjSignGpu.winQ, (size_t)sObjSignGpu.winQuads * sizeof(q[0]));
+        n = sObjSignGpu.winQuads;
+    } else {
+        /* (the window line by line, as the paste has it: its runs, each
+         * run the same on the lines after one quad) */
+        int y, yLo = H, yHi = 0, open0 = n;
+        u8 win[W + 1], idx[W];
+
+        for (k = 0; k < nWin; k++) {
+            if (wins[k].y < yLo) {
+                yLo = wins[k].y < 0 ? 0 : wins[k].y;
+            }
+            if (wins[k].y + wins[k].h > yHi) {
+                yHi = wins[k].y + wins[k].h > H ? H : wins[k].y + wins[k].h;
+            }
+        }
+        for (y = yLo; y < yHi; y++) {
+            int x, any = 0, from = n;
+
+            memset(win, 0, sizeof(win));
+            for (k = 0; k < nWin; k++) {
+                int x0, x1;
+
+                if (y < wins[k].y || y >= wins[k].y + wins[k].h) {
+                    continue;
+                }
+                x0 = ObjSignRow(&wins[k], y, idx, &x1);
+                for (x = x0; x < x1; x++) {
+                    win[x] |= idx[x] != 0;
+                }
+                any = 1;
+            }
+            if (!any) {
+                open0 = n;
+                continue;
+            }
+            if (y >= SIGN_ATLAS_Y0 && y < SIGN_ATLAS_Y1) {
+                return -1;   /* (over the sprites' rows of the picture) */
+            }
+            for (x = 0; x < W;) {
+                int x0, j2, merged = 0;
+
+                if (!win[x]) {
+                    x++;
+                    continue;
+                }
+                x0 = x;
+                while (x < W && win[x]) {
+                    x++;
+                }
+                /* (the line before's same run, its quad ending there: made a line longer) */
+                for (j2 = open0; j2 < from; j2++) {
+                    if (q[j2][0] == x0 && q[j2][2] == x && q[j2][3] == y) {
+                        q[j2][3] = (short)(y + 1);
+                        q[j2][7] = (short)(y + 1);
+                        merged = 1;
+                        break;
+                    }
+                }
+                if (merged) {
+                    continue;
+                }
+                if (n >= max) {
+                    return -1;
+                }
+                q[n][0] = (short)x0;
+                q[n][1] = (short)y;
+                q[n][2] = (short)x;
+                q[n][3] = (short)(y + 1);
+                q[n][4] = (short)x0;
+                q[n][5] = (short)y;
+                q[n][6] = (short)x;
+                q[n][7] = (short)(y + 1);
+                n++;
+            }
+        }
+    }
+    if (n <= (int)(sizeof(sObjSignGpu.winQ) / sizeof(sObjSignGpu.winQ[0]))) {
+        memcpy(sObjSignGpu.winQ, q, (size_t)n * sizeof(q[0]));
+        memcpy(sObjSignGpu.winAttr, winAttr, (size_t)nWin * sizeof(winAttr[0]));
+        sObjSignGpu.nWin = nWin;
+        sObjSignGpu.winQuads = n;
+        sObjSignGpu.winKey = h;
+        sObjSignGpu.winValid = 1;
+    }
+    for (k = nObj - 1; k >= 0; k--) {
+        const SignObj *o = &objs[k];
+        int y0 = o->y < 0 ? 0 : o->y, y1 = o->y + o->h > H ? H : o->y + o->h;
+        int r0 = y0 - o->y, r1 = y1 - o->y, ax = sObjSignGpu.ax[k], ay = sObjSignGpu.ay[k];
+
+        if (y0 >= y1 || o->x >= W || o->x + o->w <= 0) {
+            continue;   /* (off the screen yet) */
+        }
+        if (o->x < 0 || o->x + o->w > W) {
+            return -1;   /* (part of it off the side: not as ObjSignOf has them) */
+        }
+        if (n >= max) {
+            return -1;
+        }
+        q[n][0] = o->x;
+        q[n][1] = (short)y0;
+        q[n][2] = (short)(o->x + o->w);
+        q[n][3] = (short)y1;
+        q[n][4] = (short)(o->hflip ? ax + o->w : ax);
+        q[n][6] = (short)(o->hflip ? ax : ax + o->w);
+        q[n][5] = (short)(o->vflip ? ay + o->h - r0 : ay + r0);
+        q[n][7] = (short)(o->vflip ? ay + o->h - r1 : ay + r1);
+        n++;
+    }
+    return n;
+}
+
 void NitroPort_Render2DTakeState(int engine)
 {
     State2D *st = &sState[engine ? 1 : 0];
@@ -8809,9 +9695,14 @@ void NitroPort_Render2DTakeState(int engine)
         NitroPort_Render2DTakePart[1] += now - partAt;
         partAt = now;
     }
+    if (engine == 0) {
+        ObjSignTake(st);   /* (the place name sign left out: before its maps are taken) */
+    }
     st->mapHash = TakeMaps(engine ? 1 : 0, st);
     if (engine == 0 && __atomic_load_n(&sRecOn, __ATOMIC_ACQUIRE)) {
+        ObjSignUnpatch(st, 0);
         RecTake(st, ClockNow() - recStart);
+        ObjSignUnpatch(st, 1);
     }
     if (getenv("PORT_2D_DIFFLOG") != NULL) {
         /* (diagnosis) what of the engine's small state changed since the

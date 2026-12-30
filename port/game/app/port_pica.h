@@ -36,6 +36,22 @@ void NitroPort_PicaExit(void);
  * buffer's byte order, moved left by scroll3d (BG0HOFS, 0-511); then over,
  * the 2D in front (the same format, NULL none); then the master
  * brightness (mbMode 1 brighter, 2 darker, by mbFactor / 16). */
+/* (Black 2's place name sign, drawn by the GPU over the 2D in front:
+ * NitroPort_Render2DObjSignGpu's quads) A quad of the sign's texture: its
+ * DS place x0, y0 to x1, y1 (pixels) and its texels u0, v0 to u1, v1 there
+ * (a flip: u1 < u0). */
+typedef struct NitroPortSignQuad {
+    short x0, y0, x1, y1, u0, v0, u1, v1;
+} NitroPortSignQuad;
+#define NITRO_PORT_SIGN_QUADS 128
+typedef struct NitroPortSign {
+    /* (its texture: 256 x 256 RGBA8, premultiplied, tiled as the pictures;
+     * NULL: no sign) */
+    const u32 *tex;
+    int n;
+    NitroPortSignQuad q[NITRO_PORT_SIGN_QUADS];
+} NitroPortSign;
+
 typedef struct NitroPortPresentCompose {
     const u32 *raw3d[2];
     /* (the GPU's read-back images they're copies of: the 3D drawn at twice
@@ -68,6 +84,8 @@ typedef struct NitroPortPresentCompose {
      * each run of lines with one scroll: a field's door) */
     int scroll3dLines;
     short scroll3dLine[192];
+    /* (the place name sign over the 2D in front, its quads in order; n 0 none) */
+    NitroPortSign sign;
 } NitroPortPresentCompose;
 int NitroPort_PicaPresent(const u16 *topLeft, const u16 *topRight, const u16 *bottom, float topX, float topY,
                           float topW, float topH, const NitroPortPresentCompose *compose);

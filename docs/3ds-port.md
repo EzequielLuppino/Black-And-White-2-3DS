@@ -3061,3 +3061,29 @@ through the CPU's pipeline; it now takes them, the depth written as the CPU's `-
 446 left to the CPU. Console A/B on the recording: stutters 6.4 to 1.4 a second, pictures shown 12.2 to 15
 a second; the user: "the pokemon center feels awesome". `PORT_GPU_WBUFFER=0` (debug builds) leaves them out again.
 
+**A route's edge: the card, the bottom screen, the sign (2026-12-30).** Walking back and forth between a route and
+a town (the user's recording, `recordings/cross-2026-12-30`) stuttered at each crossing. *The card:* each place's
+music read the same two 4.8 KB pieces of the sound archive from the SD card at every crossing, 20-30 ms each; the
+read log had them, but last in its order and without memory left for them by then. The pack now keeps the last 32
+small reads that went to the card (`rep_read`, up to 16 KB each; `PORT_REPEATS=0` off): 3 card reads left in the
+walk, every crossing after the first copied; the stutters the same in the A/B. `PORT_PAK_MISSLOG=1` logs each read
+that goes to the card (`[cardread]`). Leaving the read log's pieces of resident files out at its load was worse:
+those pieces serve the reads before the resident set is filled. *The bottom screen:* its `2dB(core1)` probe said
+8-9 ms a frame on the route, but it's drawn twice a second there, below the geometry thread on core 1: the time is
+preemption. Not drawn again at all (a test), the stutters were the same. *The sign:* the place name sign is BG3
+shown only inside the OBJ window, its window's sprites sliding with the name's sprites; each of its frames had engine
+A drawn again on ~70 lines (12-17 ms), and with it not drawn again at all (a test) the crossings' stutters halved
+and the scenes left out went from ~140 to 10. A faster window sprite (a tile's row read once, `DrawObjs`) saved 11%
+of a slide's frame, too little to measure. A state taken with the sign (`ObjSignOf`) is now drawn without it (BG3,
+the sprites and the OBJ window off in the copy, `ObjSignTake`; a recording keeps the state as it was), and the GPU
+draws the sign over the 2D in front (`NitroPort_Render2DObjSignGpu`, `sign_pass`): one texture, BG3's lines and the
+name's sprites in rows 64-159, made again only when what it shows changes (5-7 times a sign, as its sprites come on
+and go); the window's runs line by line as quads (its sprites aren't rectangles), kept while they don't move, and
+the sprites' quads back to front. Where the GPU doesn't compose, it's pasted over the picture after the draw instead
+(`NitroPort_Render2DObjSignPaste`, taken off before the next; on the wider canvas only the lines drawn over are
+pasted again). Pasting alone gained nothing: the picture changed each frame the sign moved, and its conversion for
+the GPU (~1 ms) and the paste (~0.85 ms) cost what the drawing had. The 2D replay checks all three ways against the
+console's pictures (`REC_OBJSIGN=1` pasted, `2` the wider canvas's, `3` the GPU's quads drawn as it samples them):
+every frame of the 7 recordings the same. Console A/B on the walk (`PORT_OBJSIGN=0` the old way): the crossings'
+stutters 1.79-2.25 to 1.44-1.62 a second, scenes left out ~138 to 33-42, pictures shown 24 to 26 a second; the
+user's own play there 0.7 stutters a second shown. `PORT_OBJSIGN_GPU=0` pastes it always.

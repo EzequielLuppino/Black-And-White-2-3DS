@@ -480,6 +480,38 @@ int NitroPort_Render2DPictures(int engine, const NitroRender2DSplit *layout, Nit
  * frames (as NitroPort_WideArtCapture). */
 int NitroPort_Render2DShareArt(int engine);
 
+/* (the platform: Black 2's place name sign, BG3 inside the OBJ window)
+ * Whether engine A's states taken with the sign are drawn without it, for
+ * it to be pasted over the picture after each draw: on only where the
+ * caller pastes it, in the same thread, the DS's 256 x 192 canvas
+ * (port_render2d.c, "the place name sign, BW2's"). */
+void NitroPort_Render2DObjSigns(int on);
+/* (after engine A's draw, before the picture's used) The sign of the last
+ * state taken pasted over the layers in front of the 3D (over, alpha; and
+ * under, or NULL), the DS's 256 columns at origin of a canvas width wide;
+ * what was there kept. 0: no sign (nothing pasted); 2: the same sign as
+ * pasted before (the picture as it was, if not drawn since); else 1. Takes
+ * off the one before first. */
+int NitroPort_Render2DObjSignPaste(uint16_t *over, uint8_t *alpha, uint16_t *under, int width, int origin,
+                                   int kept);
+/* (kept: the picture not taken off before the draw, as it was pasted, but
+ * for the lines drawn over since, told here: then a sign the same as
+ * pasted before is pasted again on those lines alone, else the one before
+ * is taken off first; mask NULL: lo to hi - 1 all) */
+void NitroPort_Render2DObjSignLinesDrawn(const uint8_t *mask, int lo, int hi);
+/* (before engine A's next draw) The pasted sign taken off: the picture as
+ * the renderer left it. */
+void NitroPort_Render2DObjSignRestore(void);
+extern uint32_t NitroPort_Render2DObjSignPastes;
+/* (the platform, instead of pasting it: the GPU draws it) The sign of the
+ * last state taken as quads of a picture (pic: 256 x 256, colour | 0x8000
+ * where shown, 0 clear; made again only when *key, its content's, differs
+ * and set to it): q[k] the DS place x0, y0, x1, y1 and the picture's
+ * texels u0, v0, u1, v1 there (u1 < u0, v1 < v0: flipped), in the order
+ * drawn (each over those before). The count, or -1: no sign, or not one
+ * drawn so (pasted instead). The quads' layout: 8 shorts each. */
+int NitroPort_Render2DObjSignGpu(uint16_t *pic, uint32_t *key, short (*q)[8], int max);   /* (pastes with something on the picture) */
+
 #ifdef __cplusplus
 }
 #endif

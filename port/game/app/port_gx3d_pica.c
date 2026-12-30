@@ -2918,6 +2918,50 @@ int NitroPort_PicaPresentCanCompose(void)
 
 static void present_state(void);
 
+/* (Black 2's place name sign, over the 2D in front: NitroPortSign) Its
+ * quads, a ring of vertex buffers (the GPU reads a frame's after it's
+ * built), its texture the main thread's, read where it is (tiled). */
+#define SIGN_VERT_RING 8
+static NitroGx3dGpuVertex *sSignVerts[SIGN_VERT_RING];
+static int sSignVertAt;
+static C3D_Tex sSignView;
+unsigned NitroPort_PicaSignPasses;
+static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
+{
+    static const float corner[6][2]={{0,0},{0,1},{1,1},{0,0},{1,1},{1,0}};
+    NitroGx3dGpuVertex *v,*v0;
+    int k,i,n=c->sign.n>NITRO_PORT_SIGN_QUADS?NITRO_PORT_SIGN_QUADS:c->sign.n;
+    if(!sSignVerts[sSignVertAt]){
+        sSignVerts[sSignVertAt]=linearAlloc(NITRO_PORT_SIGN_QUADS*6*sizeof(NitroGx3dGpuVertex));
+        if(!sSignVerts[sSignVertAt])return;
+    }
+    v0=v=sSignVerts[sSignVertAt];
+    sSignVertAt=(sSignVertAt+1)%SIGN_VERT_RING;
+    for(k=0;k<n;k++){
+        const NitroPortSignQuad *q=&c->sign.q[k];
+        for(i=0;i<6;i++,v++){
+            float cx=corner[i][0],cy=corner[i][1];
+            v->position[0]=((float)q->x0+cx*(float)(q->x1-q->x0))*2.0f;
+            v->position[1]=((float)q->y0+cy*(float)(q->y1-q->y0))*2.0f;
+            v->position[2]=0.5f;
+            v->position[3]=1.0f;
+            v->color[0]=v->color[1]=v->color[2]=v->color[3]=255;
+            v->uv[0]=((float)q->u0+cx*(float)(q->u1-q->u0))/256.0f;
+            v->uv[1]=((float)q->v0+cy*(float)(q->v1-q->v0))/256.0f;
+        }
+    }
+    pica_flush(v0,(u32)(n*6)*sizeof(NitroGx3dGpuVertex));
+    sSignView=sComposeOver;
+    sSignView.data=(void*)c->sign.tex;
+    present_state();
+    NitroPort_PicaSetView(ortho,0.0f,1.0f);
+    C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA);
+    NitroPort_PicaBindVertices(v0);
+    C3D_TexBind(0,&sSignView);
+    C3D_DrawArrays(GPU_TRIANGLES,0,n*6);
+    NitroPort_PicaSignPasses++;
+}
+
 /* The 3D's two quads at the compose's scale (2), moved left by scroll
  * pixels and wrapped at 512, as BG0HOFS moves the 3D layer. */
 /* Where a 256 x 192 picture goes in its 256 x 256 RGBA8 texture: 64 rows
@@ -3091,6 +3135,7 @@ static void compose_eye(int k,C3D_Tex *under,C3D_Tex *tex3d,int has3d,const Nitr
         C3D_TexBind(0,sComposeOverCur);
         C3D_DrawArrays(GPU_TRIANGLES,0,6);
     }
+    if(c->sign.tex && c->sign.n>0)sign_pass(c,&ortho);
     if((c->mbMode==1 || c->mbMode==2) && c->mbFactor>0){
         unsigned f=(unsigned)(c->mbFactor>16?16:c->mbFactor);
         unsigned a=f*255u/16u;
@@ -4051,7 +4096,7 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
          * scenes recorded) */
         int st=compose && (compose->ring3d?compose->src3d[1]!=NULL && compose->src3d[1]!=compose->src3d[0]:0);
         if(compose && compose->ring3d && __atomic_load_n(&sDirectOn,__ATOMIC_RELAXED) && sPresentDepth==3 &&
-           !compose->over && !compose->scroll3d && !compose->scroll3dLines){
+           !compose->over && !compose->sign.n && !compose->scroll3d && !compose->scroll3dLines){
             drec[0]=d3d_find(compose->src3d[0],&deye[0]);
             if(st)drec[1]=d3d_find(compose->src3d[1],&deye[1]);
             direct=drec[0]!=NULL && (!st || drec[1]!=NULL);

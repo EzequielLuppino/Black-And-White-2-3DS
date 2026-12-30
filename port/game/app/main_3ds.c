@@ -3201,6 +3201,52 @@ static u32 PresentCopy565(u16 *dst, const u16 *src)
     return h;
 }
 
+/* (Black 2's place name sign drawn by the GPU: NitroPort_Render2DObjSignGpu)
+ * Its picture as the 2D renderer made it, its texture (tiled, premultiplied,
+ * as the 2D in front's; one: made again only when the sign's content
+ * changes, as it comes up), and this frame's quads. PORT_OBJSIGN_GPU=0:
+ * pasted over the picture instead. */
+static uint16_t sSignPic[256 * 256];
+static u32 *sSignTex;
+static uint32_t sSignKey, sSignTexKey;
+static NitroPortSign sSignNow;
+static int sSignGpuNow;
+static int sObjSignWas;   /* (the last paste's: 0 none, 1 changed, 2 the same) */
+static unsigned sSignTexMade, sSignGpuFrames;
+
+static uint16_t sSignPicWas[256 * 256];
+static int sSignPicWasValid;
+
+static void SignTexMake(void)
+{
+    int y, x;
+
+    for (y = 0; y < 256; y++) {
+        u32 *row = TiledRow32(sSignTex, y);
+
+        /* (only the rows that changed: the sprites' as they come on) */
+        if (sSignPicWasValid && memcmp(sSignPicWas + y * 256, sSignPic + y * 256, 512) == 0) {
+            continue;
+        }
+        memcpy(sSignPicWas + y * 256, sSignPic + y * 256, 512);
+
+        for (x = 0; x < 256; x++) {
+            uint16_t c = sSignPic[y * 256 + x];
+            u32 w = 0;
+
+            if (c & 0x8000) {
+                const uint8_t *t = sPremul[16];
+
+                w = ((u32)t[c & 31] << 24) | ((u32)t[(c >> 5) & 31] << 16) | ((u32)t[(c >> 10) & 31] << 8) | 255u;
+            }
+            row[(x >> 3) * 64 + kTileX[x & 7]] = w;
+        }
+    }
+    GSPGPU_FlushDataCache(sSignTex, 256 * 256 * 4);
+    sSignPicWasValid = 1;
+    sSignTexMade++;
+}
+
 /* (the display thread) What PresentQueue's next upper picture is composed
  * from, when the GPU composes it (set just before the call). */
 typedef struct PresentComposeIn {
@@ -3213,6 +3259,7 @@ typedef struct PresentComposeIn {
     int scroll3dLines;   /* (the 3D's scroll line by line: scroll3dLine) */
     short scroll3dLine[192];
     int mid;   /* (the 3D an in-between scene's) */
+    NitroPortSign sign;   /* (the place name sign drawn by the GPU; n 0 none) */
 } PresentComposeIn;
 static const PresentComposeIn *sPresentComposeNext;
 static PresentComposeIn sComposeIn;
@@ -3443,6 +3490,20 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
             PRESENT_HASH(sPresentKey[slot][0], t + 4);
             /* (nothing in front: no pass for it) */
             c->over = sSlotOverEmpty[slot] ? NULL : sPresentOver[slot];
+        }
+        c->sign = in->sign;
+        if (c->sign.n > 0) {
+            int qn;
+
+            PRESENT_HASH(sPresentKey[slot][0], sSignTexKey + 11u);
+            for (qn = 0; qn < c->sign.n; qn++) {
+                const short *g = &c->sign.q[qn].x0;
+
+                PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[0] | (u32)(u16)g[1] << 16);
+                PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[2] | (u32)(u16)g[3] << 16);
+                PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[4] | (u32)(u16)g[5] << 16);
+                PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[6] | (u32)(u16)g[7] << 16);
+            }
         }
         c->scroll3d = in->scroll3d;
         c->scroll3dLines = in->scroll3dLines;
@@ -3982,9 +4043,27 @@ static void DisplayFrame(u64 perfT0)
             NitroPort_Log("[display] engine A drawn from %s", sMainSnap ? "a copy of its state" : "the live registers");
         }
         mainDue = MainRedrawDue();
+        {
+            /* (Black 2's place name sign left out of engine A's picture and
+             * pasted over it after each draw, here: port_render2d.c, "the
+             * place name sign, BW2's". Only from a copy of the state, on
+             * the DS's canvas. PORT_OBJSIGN=0: drawn in the picture.) */
+            static int sObjSignOn = -1;
+
+            if (sObjSignOn < 0) {
+                const char *v = getenv("PORT_OBJSIGN");
+
+                sObjSignOn = v == NULL || atoi(v) != 0;
+                NitroPort_Log("[display] the place name sign %s", sObjSignOn ? "pasted over engine A's picture"
+                                                                          : "drawn in engine A's picture");
+            }
+            NitroPort_Render2DObjSigns(sObjSignOn && sMainSnap && sSplit[0].top == 0);
+        }
         if (mainDue && sMainSnap) {
             NitroPort_Render2DTakeState(0);
         }
+        int objSignKept = 0;   /* (the sign's picture not taken off before the draw: the wider canvas's) */
+
         /* (not on an encounter effect's first frame either: the effect
          * turns the wider view off only in WideDecide, later in the frame,
          * and that frame's picture showed the DS's narrower one with the
@@ -4005,6 +4084,9 @@ static void DisplayFrame(u64 perfT0)
              * text box's right end showed on the left) */
             memset(sSplit[0].clip, 2, sizeof(sSplit[0].clip));   /* (2: the BGs in front of the 3D) */
             u64 mainT0 = svcGetSystemTick();
+            /* (drawn on the canvas, the lines it changed copied into sOver[0]:
+             * the place name sign pasted there isn't taken off first) */
+            objSignKept = 1;
             int mainDrew = mainDue && NitroPort_Render2DSplitIfChanged(0, sUnderWide, &sSplit[0]);
 
             MainRedrawNote(mainT0, mainDrew);
@@ -4026,6 +4108,8 @@ static void DisplayFrame(u64 perfT0)
                     hi = SCREEN_H;
                     mask = NULL;
                 }
+                /* (those lines' place name sign drawn over: pasted again) */
+                NitroPort_Render2DObjSignLinesDrawn(mask, lo, hi);
                 for (y = lo; y < hi; y++) {
                     if (mask != NULL && !mask[y]) {
                         continue;
@@ -4074,6 +4158,9 @@ static void DisplayFrame(u64 perfT0)
             sSplit[0].overAlpha = sOverAlpha[0];
         } else {
             u64 mainT0 = svcGetSystemTick();
+            if (mainDue) {
+                NitroPort_Render2DObjSignRestore();   /* (drawn into sOver[0] itself: the picture as the renderer left it) */
+            }
             int mainDrew = mainDue && NitroPort_Render2DSplitIfChanged(0, sUnder[0], &sSplit[0]);
 
             if (mainDrew) {
@@ -4084,6 +4171,67 @@ static void DisplayFrame(u64 perfT0)
             if (mainDrew) {
                 sOverSerial++;
             }
+        }
+        if (mainDue) {
+            /* (the sign drawn by the GPU, when it composes the upper screen:
+             * its quads, the picture as the renderer left it) */
+            static int sSignGpuOn = -1;
+            int n = -1;
+
+            if (sSignGpuOn < 0) {
+                const char *v = getenv("PORT_OBJSIGN_GPU");
+
+                sSignGpuOn = v == NULL || atoi(v) != 0;
+            }
+            if (sSignGpuOn && sPresentTiled && sGpuCompose && NitroPort_PicaPresentCanCompose()) {
+                if (sSignTex == NULL) {
+                    sSignTex = linearAlloc(256 * 256 * 4);
+                }
+                if (sSignTex != NULL) {
+                    n = NitroPort_Render2DObjSignGpu(sSignPic, &sSignKey, (short (*)[8])(void *)sSignNow.q,
+                                                     NITRO_PORT_SIGN_QUADS);
+                }
+            }
+            sSignGpuNow = n >= 0;
+            sSignNow.n = n > 0 ? n : 0;
+            if (n > 0 && sSignTexKey != sSignKey) {
+                SignTexMake();
+                sSignTexKey = sSignKey;
+            }
+            sSignNow.tex = n > 0 ? sSignTex : NULL;
+            sSignGpuFrames += n > 0;
+            {
+                static unsigned frames;
+                extern unsigned NitroPort_PicaSignPasses;
+                extern uint32_t NitroPort_Render2DObjSignReused;
+
+                if (++frames % 600u == 0 && (sSignGpuFrames || NitroPort_Render2DObjSignPastes)) {
+                    NitroPort_Log("[sign] the place name sign: %u frames by the GPU (%u passes, its texture made %u "
+                                  "times), %lu pasted (%lu the same again)",
+                                  sSignGpuFrames, NitroPort_PicaSignPasses, sSignTexMade,
+                                  (unsigned long)NitroPort_Render2DObjSignPastes,
+                                  (unsigned long)NitroPort_Render2DObjSignReused);
+                }
+            }
+        }
+        if (mainDue) {
+            int pasted;
+
+            if (sSignGpuNow) {
+                /* (a pasted one taken off: the picture as the renderer left it) */
+                NitroPort_Render2DObjSignRestore();
+                pasted = 0;
+            } else {
+                pasted = NitroPort_Render2DObjSignPaste(sOver[0], sOverAlpha[0], NULL, SCREEN_W, 0, objSignKept);
+            }
+
+            /* (the picture changed here, hashed again: unless it's the same
+             * sign over the same picture; hashed each frame it was up, the
+             * crossings' stutters went from 2.0 to 2.7 a second) */
+            if (pasted == 1 || (pasted == 0) != (sObjSignWas == 0)) {
+                sOverSerial++;
+            }
+            sObjSignWas = pasted;
         }
 #if PORT_DEBUG
         {
@@ -4275,6 +4423,11 @@ static void DisplayFrame(u64 perfT0)
             sComposeIn.evy = sSplit[0].evy;
             sComposeIn.mbMode = mbMode;
             sComposeIn.mbFactor = sSplit[0].masterBright & 31;
+            sComposeIn.sign = sSignNow;
+            if (!sSignGpuNow) {
+                sComposeIn.sign.n = 0;
+                sComposeIn.sign.tex = NULL;
+            }
             sGpuComposedFrames++;
             sComposeInReady = 1;
         } else {
@@ -4284,6 +4437,12 @@ static void DisplayFrame(u64 perfT0)
         /* Both eyes get the same picture with the slider down: compose it
          * once and copy (the compose is the frame's second-biggest phase;
          * doing it twice was two thirds of it for nothing). */
+        if (!gpuCompose && sSignGpuNow) {
+            /* (the CPU composes this frame: the sign pasted after all) */
+            sObjSignWas = NitroPort_Render2DObjSignPaste(sOver[0], sOverAlpha[0], NULL, SCREEN_W, 0, 0);
+            sOverSerial++;
+            sSignGpuNow = 0;
+        }
         if (!gpuCompose) {
             NitroPort_ComposeScreen(sUnder[0], &sSplit[0], img3dL, alphaL, sPixels[0]);
             {
