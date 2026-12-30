@@ -865,10 +865,12 @@ static u16 sFollowerObj;
  * the player, not on the player's tile. */
 static int sFollowerHeld;
 
+static u16 FollowerObjCodeOfParty(Field *field, PokeParty *party, int count);
+
 static u16 FollowerObjCode(Field *field, GameData *gameData)
 {
     PokeParty *party = GameData_GetParty(gameData);
-    int i, count = PokeParty_GetPkmCount(party);
+    int count = PokeParty_GetPkmCount(party);
 
     {
         u16 cycled = FollowerCycleObjCode(field);
@@ -877,6 +879,40 @@ static u16 FollowerObjCode(Field *field, GameData *gameData)
             return cycled;
         }
     }
+    {
+        /* (the answer kept while the party's stored bytes are the same: each
+         * of the reads below decrypts a Pokemon's data and encrypts it back,
+         * every frame, ~3% of the game's thread on an Old 3DS, 2026-12-30; a
+         * read leaves the bytes as they were, and any change (HP, a Pokemon,
+         * the order) changes them) */
+        static u32 sPartyHash;
+        static int sPartyKnown;
+        static u16 sPartyResult;
+        const u32 *words = (const u32 *)(const void *)party;   /* (a word at a time: s32 first, aligned) */
+        u32 h = 2166136261u;
+        u32 k;
+
+        for (k = 0; k < sizeof(*party) / 4u; k++) {
+            h = (h ^ words[k]) * 16777619u;
+        }
+        for (k = sizeof(*party) & ~3u; k < sizeof(*party); k++) {
+            h = (h ^ ((const u8 *)party)[k]) * 16777619u;
+        }
+        if (sPartyKnown && h == sPartyHash) {
+            return sPartyResult;
+        }
+        sPartyResult = FollowerObjCodeOfParty(field, party, count);
+        sPartyHash = h;
+        sPartyKnown = 1;
+        return sPartyResult;
+    }
+}
+
+/* (FollowerObjCode's: the party's first healthy Pokemon's model, or 0) */
+static u16 FollowerObjCodeOfParty(Field *field, PokeParty *party, int count)
+{
+    int i;
+
     for (i = 0; i < count; i++) {
         PartyPkm *pkm = PokeParty_GetPkm(party, i);
         u16 species, form, sex;

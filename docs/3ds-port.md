@@ -3027,3 +3027,10 @@ V-blanks), worse whatever was done with the scenes: each third left out, 4.2-4.5
 only while a picture waited, 4.5-5.0, none left out, 3.9-4.1, with 12 pictures a second shown: the field's new
 pictures come ~3.7 V-blanks apart on average with a fifth 4+ apart (the geometry thread behind), and a cap only
 holds back the early ones.
+
+**The follower's party look-up kept (2026-12-30).** `FollowerObjCode` read the party each frame (egg, HP, then the
+first healthy one's species, form and sex), and each read decrypts the Pokemon's data and encrypts it back: the
+game's thread's encryption functions 3.1% of its samples in the field. Its answer is now kept while the party's
+stored bytes hash the same (a read leaves them as they were; a change of HP, a Pokemon or the order changes
+them), the hash a word at a time: the encryption 1.2% (the game's own reads). The follower as before, changing with
+the lead and after a faint (the user).
