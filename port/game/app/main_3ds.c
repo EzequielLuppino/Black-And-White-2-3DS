@@ -3266,6 +3266,110 @@ static void SignTexMake(void)
     sSignTexMade++;
 }
 
+/* (a weather's sprites drawn by the GPU: NitroRender2DSplit.gpuObjs 2) The
+ * picture's sprites and their atlas as the 2D renderer left them out, the
+ * atlas's texture (tiled, premultiplied; its rows made again as they
+ * change), and this frame's quads from the sprites' places in OAM.
+ * PORT_OBJS_GPU=0: drawn in the picture. */
+static NitroGpuObj sGpuObjBuf[NITRO_GPU_OBJ_MAX], sGpuObjPlaces[NITRO_GPU_OBJ_MAX];
+static uint16_t sGpuAtlas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H];
+static uint16_t sGpuAtlasWas[NITRO_GPU_OBJ_ATLAS_W * NITRO_GPU_OBJ_ATLAS_H];
+static int sGpuAtlasWasValid;
+static u32 *sObjTex;
+static NitroPortSign sObjsNow, sObjSidesNow;
+static int sObjsGpuNow, sObjsUnderNow;
+static unsigned sObjTexRows, sObjsGpuFrames;
+
+static void ObjTexMake(void)
+{
+    int y, x;
+    int changed = 0;
+
+    for (y = 0; y < NITRO_GPU_OBJ_ATLAS_H; y++) {
+        const uint16_t *src = sGpuAtlas + y * NITRO_GPU_OBJ_ATLAS_W;
+        u32 *row = TiledRow32(sObjTex, y);
+
+        if (sGpuAtlasWasValid && memcmp(sGpuAtlasWas + y * NITRO_GPU_OBJ_ATLAS_W, src, NITRO_GPU_OBJ_ATLAS_W * 2) == 0) {
+            continue;
+        }
+        memcpy(sGpuAtlasWas + y * NITRO_GPU_OBJ_ATLAS_W, src, NITRO_GPU_OBJ_ATLAS_W * 2);
+        for (x = 0; x < NITRO_GPU_OBJ_ATLAS_W; x++) {
+            uint16_t c = src[x];   /* (RGBA5551, red in the top bits) */
+            u32 w = 0;
+
+            if (c & 1) {
+                const uint8_t *t = sPremul[16];
+
+                w = ((u32)t[(c >> 11) & 31] << 24) | ((u32)t[(c >> 6) & 31] << 16) | ((u32)t[(c >> 1) & 31] << 8) | 255u;
+            }
+            row[(x >> 3) * 64 + kTileX[x & 7]] = w;
+        }
+        changed = 1;
+        sObjTexRows++;
+    }
+    if (changed) {
+        GSPGPU_FlushDataCache(sObjTex, 256 * 256 * 4);
+    }
+    sGpuAtlasWasValid = 1;
+}
+
+/* A quad into a list, cut to x0-x1 (the DS's x), its texels cut with it. */
+static void ObjQuadAdd(NitroPortSign *l, int x, int y0, int y1, int w, int ax, int ay, int hflip, int vflip,
+                       int r0, int r1, int h, int cx0, int cx1)
+{
+    int a = x > cx0 ? x : cx0, b = x + w < cx1 ? x + w : cx1;
+    NitroPortSignQuad *q;
+
+    if (a >= b || y0 >= y1 || l->n >= NITRO_PORT_SIGN_QUADS) {
+        return;
+    }
+    q = &l->q[l->n++];
+    q->x0 = (short)a;
+    q->x1 = (short)b;
+    q->y0 = (short)y0;
+    q->y1 = (short)y1;
+    q->u0 = (short)(hflip ? ax + w - (a - x) : ax + (a - x));
+    q->u1 = (short)(hflip ? ax + w - (b - x) : ax + (b - x));
+    q->v0 = (short)(vflip ? ay + h - r0 : ay + r0);
+    q->v1 = (short)(vflip ? ay + h - r1 : ay + r1);
+}
+
+/* (each frame, engine A's sprites left out of its last picture) Their
+ * quads from their places now, back to front: the lower priorities in
+ * front, and of one priority the first in OAM. */
+static void ObjQuadsMake(int origin)
+{
+    int n = NitroPort_Render2DObjPlaces(0, sGpuObjPlaces, NITRO_GPU_OBJ_MAX), pr, i, k;
+
+    sObjsNow.n = 0;
+    sObjSidesNow.n = 0;
+    for (pr = 3; pr >= 0 && n > 0; pr--) {
+        for (i = n - 1; i >= 0; i--) {
+            const NitroGpuObj *o = &sGpuObjPlaces[i];
+            int x = o->x - origin, y0 = o->y < 0 ? 0 : o->y, y1 = o->y + o->h > 192 ? 192 : o->y + o->h;
+
+            if ((int)((o->key >> 10) & 3) != pr) {
+                continue;
+            }
+            for (k = 0; k < sSplit[0].gpuObjCount && sGpuObjBuf[k].key != o->key; k++) {
+            }
+            if (k >= sSplit[0].gpuObjCount) {
+                continue;   /* (not in the atlas: the picture's drawn again with it) */
+            }
+            ObjQuadAdd(&sObjsNow, x, y0, y1, o->w, sGpuObjBuf[k].ax, sGpuObjBuf[k].ay, o->hflip, o->vflip,
+                       y0 - o->y, y1 - o->y, o->h, 0, 256);
+            if (origin > 0) {
+                ObjQuadAdd(&sObjSidesNow, x, y0, y1, o->w, sGpuObjBuf[k].ax, sGpuObjBuf[k].ay, o->hflip, o->vflip,
+                           y0 - o->y, y1 - o->y, o->h, -32, 0);
+                ObjQuadAdd(&sObjSidesNow, x, y0, y1, o->w, sGpuObjBuf[k].ax, sGpuObjBuf[k].ay, o->hflip, o->vflip,
+                           y0 - o->y, y1 - o->y, o->h, 256, 288);
+            }
+        }
+    }
+    sObjsNow.tex = sObjsNow.n ? sObjTex : NULL;
+    sObjSidesNow.tex = sObjSidesNow.n ? sObjTex : NULL;
+}
+
 /* (the display thread) What PresentQueue's next upper picture is composed
  * from, when the GPU composes it (set just before the call). */
 typedef struct PresentComposeIn {
@@ -3279,6 +3383,8 @@ typedef struct PresentComposeIn {
     short scroll3dLine[192];
     int mid;   /* (the 3D an in-between scene's) */
     NitroPortSign sign;   /* (the place name sign drawn by the GPU; n 0 none) */
+    NitroPortSign objs, objSides;   /* (a weather's sprites drawn by the GPU) */
+    int objsUnder;
 } PresentComposeIn;
 static const PresentComposeIn *sPresentComposeNext;
 static PresentComposeIn sComposeIn;
@@ -3509,6 +3615,25 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
             PRESENT_HASH(sPresentKey[slot][0], t + 4);
             /* (nothing in front: no pass for it) */
             c->over = sSlotOverEmpty[slot] ? NULL : sPresentOver[slot];
+        }
+        c->objs = in->objs;
+        c->objSides = in->objSides;
+        c->objsUnder = in->objsUnder;
+        {
+            const NitroPortSign *l[2] = { &c->objs, &c->objSides };
+            int li, qn;
+
+            for (li = 0; li < 2; li++) {
+                for (qn = 0; qn < l[li]->n; qn++) {
+                    const short *g = &l[li]->q[qn].x0;
+
+                    PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[0] | (u32)(u16)g[1] << 16);
+                    PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[2] | (u32)(u16)g[3] << 16);
+                    PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[4] | (u32)(u16)g[5] << 16);
+                    PRESENT_HASH(sPresentKey[slot][0], (u32)(u16)g[6] | (u32)(u16)g[7] << 16);
+                }
+            }
+            PRESENT_HASH(sPresentKey[slot][0], sObjTexRows * 3u + (u32)c->objsUnder + 13u);
         }
         c->sign = in->sign;
         if (c->sign.n > 0) {
@@ -4078,6 +4203,31 @@ static void DisplayFrame(u64 perfT0)
             }
             NitroPort_Render2DObjSigns(sObjSignOn && sMainSnap && sSplit[0].top == 0);
         }
+        {
+            /* (a weather's sprites drawn by the GPU: left out of the picture
+             * while one's up, where the GPU composes the upper screen) */
+            static int sObjsGpuOn = -1;
+            extern int NitroPort_WeatherSprites(void);
+            int want;
+
+            if (sObjsGpuOn < 0) {
+                const char *v = getenv("PORT_OBJS_GPU");
+
+                sObjsGpuOn = v == NULL || atoi(v) != 0;
+            }
+            want = sObjsGpuOn && sMainSnap && sSplit[0].top == 0 && sPresentTiled && sGpuCompose &&
+                   NitroPort_PicaPresentCanCompose() && NitroPort_WeatherSprites();
+            if (want && sObjTex == NULL) {
+                sObjTex = linearAlloc(256 * 256 * 4);
+                if (sObjTex != NULL) {
+                    memset(sObjTex, 0, 256 * 256 * 4);
+                }
+            }
+            want = want && sObjTex != NULL;
+            sSplit[0].gpuObjs = want ? 2 : 0;
+            sSplit[0].gpuObj = want ? sGpuObjBuf : NULL;
+            sSplit[0].gpuObjAtlas = want ? sGpuAtlas : NULL;
+        }
         if (mainDue && sMainSnap) {
             NitroPort_Render2DTakeState(0);
         }
@@ -4220,11 +4370,32 @@ static void DisplayFrame(u64 perfT0)
             sSignNow.tex = n > 0 ? sSignTex : NULL;
             sSignGpuFrames += n > 0;
             {
+                /* (the weather's sprites: the atlas's texture when the
+                 * picture was drawn again, and their quads now) */
+                static u32 atlasSerial = 0xFFFFFFFFu;
+
+                sObjsGpuNow = sSplit[0].gpuObjs == 2 && sSplit[0].gpuObjsLeftOut && sSplit[0].gpuObjCount >= 0;
+                if (sObjsGpuNow) {
+                    if (atlasSerial != sOverSerial) {
+                        ObjTexMake();
+                        atlasSerial = sOverSerial;
+                    }
+                    ObjQuadsMake(sWideCanvasNow ? WIDE_CANVAS_X : 0);
+                    sObjsUnderNow = sSplit[0].gpuObjsUnder != 0;
+                    sObjsGpuFrames++;
+                } else {
+                    sObjsNow.n = sObjSidesNow.n = 0;
+                }
+            }
+            {
                 static unsigned frames;
                 extern unsigned NitroPort_PicaSignPasses;
                 extern uint32_t NitroPort_Render2DObjSignReused;
 
-                if (++frames % 600u == 0 && (sSignGpuFrames || NitroPort_Render2DObjSignPastes)) {
+                if (++frames % 600u == 0 && sObjsGpuFrames) {
+                    NitroPort_Log("[objs] a weather's sprites by the GPU: %u frames, %u atlas rows made", sObjsGpuFrames, sObjTexRows);
+                }
+                if (frames % 600u == 0 && (sSignGpuFrames || NitroPort_Render2DObjSignPastes)) {
                     NitroPort_Log("[sign] the place name sign: %u frames by the GPU (%u passes, its texture made %u "
                                   "times), %lu pasted (%lu the same again)",
                                   sSignGpuFrames, NitroPort_PicaSignPasses, sSignTexMade,
@@ -4446,6 +4617,12 @@ static void DisplayFrame(u64 perfT0)
             if (!sSignGpuNow) {
                 sComposeIn.sign.n = 0;
                 sComposeIn.sign.tex = NULL;
+            }
+            sComposeIn.objs = sObjsNow;
+            sComposeIn.objSides = sObjSidesNow;
+            sComposeIn.objsUnder = sObjsUnderNow;
+            if (!sObjsGpuNow) {
+                sComposeIn.objs.n = sComposeIn.objSides.n = 0;
             }
             sGpuComposedFrames++;
             sComposeInReady = 1;

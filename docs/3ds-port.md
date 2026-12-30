@@ -3087,3 +3087,22 @@ console's pictures (`REC_OBJSIGN=1` pasted, `2` the wider canvas's, `3` the GPU'
 every frame of the 7 recordings the same. Console A/B on the walk (`PORT_OBJSIGN=0` the old way): the crossings'
 stutters 1.79-2.25 to 1.44-1.62 a second, scenes left out ~138 to 33-42, pictures shown 24 to 26 a second; the
 user's own play there 0.7 stutters a second shown. `PORT_OBJSIGN_GPU=0` pastes it always.
+
+**Snow (2026-12-30).** `PORT_WEATHER=<n>` (`include/system/zone_weather.h`'s numbers: 1 snow, 2 rain, 4 a blizzard)
+sets a weather in every zone where the bicycle can be ridden (`GetWeatherAll`, `NitroPort_ForcedWeather`), to test the
+field with one. The snow's flakes are engine A's sprites (the weather's own `ClActUnit`), so with them moving
+engine A was drawn again 30 times a second (5-7 ms each) and its picture converted for the GPU each time (6-7 ms):
+5.6-5.8 3D pictures a second on the walk. The weather now tells the port whether its particles are up
+(`FieldWeather_Update`, `NitroPort_SetWeatherSprites`), and while they are the renderer leaves the sprites out of
+the picture (NitroRender2DSplit.gpuObjs 2, the other port's machinery: `GpuObjsOf`, the atlas, the places from OAM
+each frame, `NitroPort_Render2DObjPlaces`) and the GPU draws them as quads from the atlas's texture (rows made again
+as they change), on the DS's columns after the 2D in front (before it when they're behind its layer,
+`gpuObjsUnder`) and on the wider screen's sides (`wide_sides`, the DS's x -32 to -1 and 256 to 287, at 1.25).
+With the sign up, its OBJ window kept the sprites in the picture, and the flakes (priority 3, behind BG3) broke
+the sign's own rules: the sign now takes only its own sprites (the window's and those in front of BG3), the others
+left in the picture's state for the weather's way, drawn before the sign. The 2D replay (`REC_GPUOBJS=1`, with
+`REC_OBJSIGN=3`) has every frame of the 16 recordings as the console had it; engine A drawn 17 to 1 times in the
+town's snow, 95 to 2 at a crossing in it. Console, the walk in snow (`PORT_OBJS_GPU=0` the old way): 5.6-5.8 to
+14.8 pictures a second, then with the sign's fix 19-20 (the crossings 15.6 to 23); the user's own play in the snow
+26.1 a second, 0.6 stutters. Not yet: a building's door in the snow (the 3D layer off, the flakes over a still
+picture) is still drawn by the CPU.

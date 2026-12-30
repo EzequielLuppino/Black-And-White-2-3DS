@@ -269,6 +269,13 @@ void NitroPort_SetWeatherSprites(int on)
     __atomic_store_n(&sWeatherSprites, on != 0, __ATOMIC_RELEASE);
 }
 
+/* (Black 2's: src/ov036/weather.c tells it each frame) Whether a weather's
+ * particles are up. */
+int NitroPort_WeatherSprites(void)
+{
+    return __atomic_load_n(&sWeatherSprites, __ATOMIC_ACQUIRE);
+}
+
 int NitroPort_GpuSprites(void)
 {
     int mode = __atomic_load_n(&sFieldCells, __ATOMIC_ACQUIRE)       ? 1

@@ -117,8 +117,18 @@ FieldWeather *FieldWeather_Create(FieldCamera *camera, FieldLight *light, FieldF
     return weather;
 }
 
+#if defined(SDK_PORT_3DS)
+// The 3DS port: whether a weather's particles (sprites) are up, for its compositor to draw them itself, over the
+// picture, rather than engine A's picture drawn again as they move (NitroPort_SetWeatherSprites)
+extern void NitroPort_SetWeatherSprites(int on);
+#endif
+
 void FieldWeather_Delete(FieldWeather *weather) {
     s32 i;
+
+#if defined(SDK_PORT_3DS)
+    NitroPort_SetWeatherSprites(0);
+#endif
 
     GFL_TCBRemove(weather->tcb);
     for (i = 0; i < 2; i++) {
@@ -144,6 +154,10 @@ void FieldWeather_Update(FieldWeather *weather, HeapID heapId) {
     for (i = 0; i < 2; i++) {
         WeatherTask_Update(weather->tasks[i], heapId);
     }
+#if defined(SDK_PORT_3DS)
+    NitroPort_SetWeatherSprites(WeatherTask_GetParticleCount(weather->tasks[0]) ||
+                                WeatherTask_GetParticleCount(weather->tasks[1]));
+#endif
 }
 
 void FieldWeather_Draw(FieldWeather *weather) {

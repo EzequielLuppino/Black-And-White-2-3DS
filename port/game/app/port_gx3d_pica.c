@@ -2926,11 +2926,14 @@ static NitroGx3dGpuVertex *sSignVerts[SIGN_VERT_RING];
 static int sSignVertAt;
 static C3D_Tex sSignView;
 unsigned NitroPort_PicaSignPasses;
-static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
+/* Quads of a texture (the sign's, the weather's sprites' atlas) over what's
+ * drawn: the DS's x, y times scale, from x off. */
+static void quad_pass(const NitroPortSign *l,const C3D_Mtx *ortho,float scale,float off)
 {
     static const float corner[6][2]={{0,0},{0,1},{1,1},{0,0},{1,1},{1,0}};
     NitroGx3dGpuVertex *v,*v0;
-    int k,i,n=c->sign.n>NITRO_PORT_SIGN_QUADS?NITRO_PORT_SIGN_QUADS:c->sign.n;
+    int k,i,n=l->n>NITRO_PORT_SIGN_QUADS?NITRO_PORT_SIGN_QUADS:l->n;
+    if(n<=0 || !l->tex)return;
     if(!sSignVerts[sSignVertAt]){
         sSignVerts[sSignVertAt]=linearAlloc(NITRO_PORT_SIGN_QUADS*6*sizeof(NitroGx3dGpuVertex));
         if(!sSignVerts[sSignVertAt])return;
@@ -2938,11 +2941,11 @@ static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
     v0=v=sSignVerts[sSignVertAt];
     sSignVertAt=(sSignVertAt+1)%SIGN_VERT_RING;
     for(k=0;k<n;k++){
-        const NitroPortSignQuad *q=&c->sign.q[k];
+        const NitroPortSignQuad *q=&l->q[k];
         for(i=0;i<6;i++,v++){
             float cx=corner[i][0],cy=corner[i][1];
-            v->position[0]=((float)q->x0+cx*(float)(q->x1-q->x0))*2.0f;
-            v->position[1]=((float)q->y0+cy*(float)(q->y1-q->y0))*2.0f;
+            v->position[0]=off+((float)q->x0+cx*(float)(q->x1-q->x0))*scale;
+            v->position[1]=((float)q->y0+cy*(float)(q->y1-q->y0))*scale;
             v->position[2]=0.5f;
             v->position[3]=1.0f;
             v->color[0]=v->color[1]=v->color[2]=v->color[3]=255;
@@ -2952,7 +2955,7 @@ static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
     }
     pica_flush(v0,(u32)(n*6)*sizeof(NitroGx3dGpuVertex));
     sSignView=sComposeOver;
-    sSignView.data=(void*)c->sign.tex;
+    sSignView.data=(void*)l->tex;
     present_state();
     NitroPort_PicaSetView(ortho,0.0f,1.0f);
     C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA);
@@ -2960,6 +2963,10 @@ static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
     C3D_TexBind(0,&sSignView);
     C3D_DrawArrays(GPU_TRIANGLES,0,n*6);
     NitroPort_PicaSignPasses++;
+}
+static void sign_pass(const NitroPortPresentCompose *c,const C3D_Mtx *ortho)
+{
+    quad_pass(&c->sign,ortho,2.0f,0.0f);
 }
 
 /* The 3D's two quads at the compose's scale (2), moved left by scroll
@@ -3129,12 +3136,19 @@ static void compose_eye(int k,C3D_Tex *under,C3D_Tex *tex3d,int has3d,const Nitr
             C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA);
         }
     }
+    if(c->objs.n>0 && c->objsUnder){
+        quad_pass(&c->objs,&ortho,2.0f,0.0f);   /* (a weather's sprites behind the 2D in front) */
+        present_state();
+        NitroPort_PicaSetView(&ortho,0.0f,1.0f);
+        C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA);
+    }
     if(c->over){
         sComposeOverPasses++;
         NitroPort_PicaBindVertices(sPresentSharpQuad);
         C3D_TexBind(0,sComposeOverCur);
         C3D_DrawArrays(GPU_TRIANGLES,0,6);
     }
+    if(c->objs.n>0 && !c->objsUnder)quad_pass(&c->objs,&ortho,2.0f,0.0f);
     if(c->sign.tex && c->sign.n>0)sign_pass(c,&ortho);
     if((c->mbMode==1 || c->mbMode==2) && c->mbFactor>0){
         unsigned f=(unsigned)(c->mbFactor>16?16:c->mbFactor);
@@ -3806,11 +3820,19 @@ static void wide_sides(const C3D_Mtx *ortho,C3D_Tex *tex,const NitroPortPresentC
         }
         NitroPort_PicaBindVertices(sWideSides);
     }
+    if(c->objSides.n>0 && c->objsUnder){
+        quad_pass(&c->objSides,ortho,1.25f,40.0f);   /* (a weather's sprites on the sides, behind the 2D in front) */
+        NitroPort_PicaBindVertices(sWideSides);
+    }
     if(sides2d){
         /* (the 2D in front, premultiplied) */
         C3D_AlphaBlend(GPU_BLEND_ADD,GPU_BLEND_ADD,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA,GPU_ONE,GPU_ONE_MINUS_SRC_ALPHA);
         C3D_TexBind(0,&sidesView);
         C3D_DrawArrays(GPU_TRIANGLES,24,12);
+    }
+    if(c->objSides.n>0 && !c->objsUnder){
+        quad_pass(&c->objSides,ortho,1.25f,40.0f);
+        NitroPort_PicaBindVertices(sWideSides);
     }
     if((c->mbMode==1 || c->mbMode==2) && c->mbFactor>0){
         unsigned f=(unsigned)(c->mbFactor>16?16:c->mbFactor);
@@ -4096,7 +4118,8 @@ static int pica_present(const u16 *topLeft,const u16 *topRight,const u16 *bottom
          * scenes recorded) */
         int st=compose && (compose->ring3d?compose->src3d[1]!=NULL && compose->src3d[1]!=compose->src3d[0]:0);
         if(compose && compose->ring3d && __atomic_load_n(&sDirectOn,__ATOMIC_RELAXED) && sPresentDepth==3 &&
-           !compose->over && !compose->sign.n && !compose->scroll3d && !compose->scroll3dLines){
+           !compose->over && !compose->sign.n && !compose->objs.n && !compose->objSides.n && !compose->scroll3d &&
+           !compose->scroll3dLines){
             drec[0]=d3d_find(compose->src3d[0],&deye[0]);
             if(st)drec[1]=d3d_find(compose->src3d[1],&deye[1]);
             direct=drec[0]!=NULL && (!st || drec[1]!=NULL);

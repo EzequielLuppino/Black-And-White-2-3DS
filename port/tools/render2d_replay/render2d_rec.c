@@ -47,10 +47,34 @@ static int sObjSignRec;   /* (REC_OBJSIGN=1, 2) */
 static uint16_t sDsOver[W * H], sChkOver[WMAX * H];
 static uint8_t sDsAlpha[W * H], sChkAlpha[WMAX * H];
 static int sDsValid;
+static int sGpuObjsRec;   /* (REC_GPUOBJS=1) */
 static uint16_t sGpuPic[256 * 256];
 static uint32_t sGpuKey;
 static int sGpuN;
 static short sGpuQ[128][8];
+/* (REC_OBJSIGN=3) The GPU's sign quads drawn on the check's canvas, as it samples them */
+static void SignQuadsDraw(int cw, int origin)
+{
+    int k2, x, y;
+
+    for (k2 = 0; k2 < sGpuN; k2++) {
+        const short *g = sGpuQ[k2];
+
+        for (y = g[1]; y < g[3]; y++) {
+            int tv = (int)floor(g[5] + (y - g[1] + 0.5) * (double)(g[7] - g[5]) / (g[3] - g[1]));
+
+            for (x = g[0]; x < g[2]; x++) {
+                int tu = (int)floor(g[4] + (x - g[0] + 0.5) * (double)(g[6] - g[4]) / (g[2] - g[0]));
+                uint16_t c = sGpuPic[tv * 256 + tu];
+
+                if (c & 0x8000) {
+                    sChkOver[y * cw + origin + x] = c;
+                    sChkAlpha[y * cw + origin + x] = 16;
+                }
+            }
+        }
+    }
+}
 static int sRecWidePictures;
 
 int NitroPort_WidePictures(void) { return sRecWidePictures; }
@@ -104,7 +128,7 @@ static unsigned sAbBad, sAbFirst = 0xFFFFFFFFu;
 static unsigned sFramesPerPlay = 0xFFFFFFFFu;   /* (set after the first play) */
 
 typedef struct RecStats {
-    unsigned frames, drawn, bad, unsynced, loose, alphaOld, myPartial, myLines, paths[6], signed_, ownDraws, gpuSigned, gpuFallback;
+    unsigned frames, drawn, bad, unsynced, loose, alphaOld, myPartial, myLines, paths[6], signed_, ownDraws, gpuSigned, gpuFallback, objFrames, objMissing;
     double takeUs, checkUs, drawUs, consoleTakeUs, consoleCheckUs, consoleDrawUs, consoleWallUs;
 } RecStats;
 
@@ -189,6 +213,11 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
             if (sRecSplit.gpuObjAtlas != NULL) {
                 sRecSplit.gpuObjAtlas = sGpuAtlas;
             }
+            if (sGpuObjsRec) {
+                sRecSplit.gpuObjs = 2;
+                sRecSplit.gpuObj = sGpuObjs;
+                sRecSplit.gpuObjAtlas = sGpuAtlas;
+            }
             break;
         }
         case REC_SPLIT + 16: {
@@ -227,6 +256,21 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
                 }
                 drawnNow = NitroPort_Render2DSplitIfChanged(0, under, &sRecSplit);
                 st->ownDraws += (unsigned)drawnNow;
+                if (sGpuObjsRec) {
+                    /* (the last picture's: the console's split keeps them
+                     * between draws, this one's taken from the recording) */
+                    static int keptOut, keptCount, keptUnder;
+
+                    if (drawnNow) {
+                        keptOut = sRecSplit.gpuObjsLeftOut;
+                        keptCount = sRecSplit.gpuObjCount;
+                        keptUnder = sRecSplit.gpuObjsUnder;
+                    } else {
+                        sRecSplit.gpuObjsLeftOut = keptOut;
+                        sRecSplit.gpuObjCount = keptCount;
+                        sRecSplit.gpuObjsUnder = keptUnder;
+                    }
+                }
                 if (wideKept) {
                     /* (REC_OBJSIGN=2: as the console's wider canvas: the lines
                      * drawn copied into the DS's own picture, the sign pasted
@@ -287,25 +331,7 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
                         memcpy(sChkAlpha + y * cw + origin, sDsAlpha + y * W, W);
                     }
                     if (sObjSignRec == 3 && sGpuN > 0) {
-                        int k2, x;
-
-                        for (k2 = 0; k2 < sGpuN; k2++) {
-                            const short *g = sGpuQ[k2];
-
-                            for (y = g[1]; y < g[3]; y++) {
-                                int tv = (int)floor(g[5] + (y - g[1] + 0.5) * (double)(g[7] - g[5]) / (g[3] - g[1]));
-
-                                for (x = g[0]; x < g[2]; x++) {
-                                    int tu = (int)floor(g[4] + (x - g[0] + 0.5) * (double)(g[6] - g[4]) / (g[2] - g[0]));
-                                    uint16_t c = sGpuPic[tv * 256 + tu];
-
-                                    if (c & 0x8000) {
-                                        sChkOver[y * cw + origin + x] = c;
-                                        sChkAlpha[y * cw + origin + x] = 16;
-                                    }
-                                }
-                            }
-                        }
+                        SignQuadsDraw(cw, origin);
                     }
                 } else if (sObjSignRec) {
                     /* (REC_OBJSIGN=1: the place name sign left out of the
@@ -324,6 +350,62 @@ static unsigned Play(const uint8_t *data, size_t size, RecStats *st)
                 }
                 chkOver = wideKept ? sChkOver : sRecSplit.over;
                 chkAlpha = wideKept ? sChkAlpha : sRecSplit.overAlpha;
+                if (sGpuObjsRec && sRecSplit.gpuObjsLeftOut) {
+                    /* (REC_GPUOBJS=1: a weather's sprites left out, drawn
+                     * here from their atlas at their places, back to front,
+                     * as the GPU's quads; the check's copy) */
+                    static NitroGpuObj places[NITRO_GPU_OBJ_MAX];
+                    int cw = sRecSplit.width > W ? sRecSplit.width : W, np, pr, i, k, x, y;
+
+                    if (!wideKept) {
+                        memcpy(sChkOver, sRecSplit.over, (size_t)cw * H * 2);
+                        memcpy(sChkAlpha, sRecSplit.overAlpha, (size_t)cw * H);
+                    }
+                    np = NitroPort_Render2DObjPlaces(0, places, NITRO_GPU_OBJ_MAX);
+                    st->objFrames++;
+                    for (pr = 3; pr >= 0 && np > 0; pr--) {
+                        for (i = np - 1; i >= 0; i--) {
+                            const NitroGpuObj *o = &places[i];
+
+                            if ((int)((o->key >> 10) & 3) != pr) {
+                                continue;
+                            }
+                            for (k = 0; k < sRecSplit.gpuObjCount && sGpuObjs[k].key != o->key; k++) {
+                            }
+                            if (k >= sRecSplit.gpuObjCount) {
+                                st->objMissing++;
+                                continue;
+                            }
+                            for (y = 0; y < o->h; y++) {
+                                int sy = o->y + y, ty = o->vflip ? o->h - 1 - y : y;
+
+                                if (sy < 0 || sy >= H) {
+                                    continue;
+                                }
+                                for (x = 0; x < o->w; x++) {
+                                    int sx = o->x + x, tx = o->hflip ? o->w - 1 - x : x;
+                                    uint16_t c;
+
+                                    if (sx < 0 || sx >= cw) {
+                                        continue;
+                                    }
+                                    c = sGpuAtlas[(sGpuObjs[k].ay + ty) * NITRO_GPU_OBJ_ATLAS_W + sGpuObjs[k].ax + tx];
+                                    if (c & 1) {
+                                        sChkOver[sy * cw + sx] =
+                                            (uint16_t)(0x8000 | ((c >> 11) & 31) | (((c >> 6) & 31) << 5) | (((c >> 1) & 31) << 10));
+                                        sChkAlpha[sy * cw + sx] = 16;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (sObjSignRec == 3 && sGpuN > 0 && wideKept) {
+                        SignQuadsDraw(cw, sRecSplit.origin);   /* (the sign over them, as the GPU draws it after) */
+                    }
+                    chkOver = sChkOver;
+                    chkAlpha = sChkAlpha;
+                    drawnNow = r.drawn & 1;
+                }
                 st->myPartial += NitroPort_Render2DPartial[0] != part0;
                 st->myLines += sObjLinesA != lines0;
             }
@@ -482,6 +564,7 @@ int main(int argc, char **argv)
     }
     fclose(f);
     NitroPort_Render2DSetClock(HostClock);
+    sGpuObjsRec = getenv("REC_GPUOBJS") != NULL && atoi(getenv("REC_GPUOBJS")) != 0;
     if (getenv("REC_OBJSIGN") != NULL && atoi(getenv("REC_OBJSIGN")) != 0) {
         sObjSignRec = atoi(getenv("REC_OBJSIGN"));
         NitroPort_Render2DObjSigns(1);
@@ -522,7 +605,7 @@ int main(int argc, char **argv)
     }
     printf("frames %u, drawn %u (partial %u, sprites' lines %u, sprites only %u, alphas %u, BLDY %u), differing %u (%u before a whole picture, of them %u differing; %u alphas differing, an older recording's: all pixels')\n",
            st.frames, st.drawn, st.paths[1], st.paths[2], st.paths[3], st.paths[4], st.paths[5], st.bad, st.unsynced, st.loose, st.alphaOld);
-    printf("here: partial %u, sprites' lines %u; the place name sign pasted on %u; drawn here %u; the GPU's sign on %u, pasted instead %u\n", st.myPartial, st.myLines, st.signed_, st.ownDraws, st.gpuSigned, st.gpuFallback);
+    printf("here: partial %u, sprites' lines %u; the place name sign pasted on %u; drawn here %u; the GPU's sign on %u, pasted instead %u; a weather's sprites left out on %u (%u not in the atlas)\n", st.myPartial, st.myLines, st.signed_, st.ownDraws, st.gpuSigned, st.gpuFallback, st.objFrames, st.objMissing);
     printf("console (one play), ms a take+draw: take %.2f check %.2f draw %.2f (wall %.2f)\n",
            st.consoleTakeUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleCheckUs / 1000.0 / (st.frames ? st.frames : 1),
            st.consoleDrawUs / 1000.0 / (st.frames ? st.frames : 1), st.consoleWallUs / 1000.0 / (st.frames ? st.frames : 1));

@@ -8834,6 +8834,9 @@ static int ObjSignOf(const u8 *io, const u8 *oam)
         if (!(a0 & 0x100) && (a0 & 0x200)) {
             continue;   /* (hidden) */
         }
+        if (mode != 2 && (int)((a2 >> 10) & 3) > p3) {
+            continue;   /* (behind BG3: not the sign's, left in the picture: a weather's snow) */
+        }
         if ((a0 & 0x100) || ((a0 >> 14) & 3) == 3) {
             return 0;
         }
@@ -8842,7 +8845,7 @@ static int ObjSignOf(const u8 *io, const u8 *oam)
             continue;   /* (off the screen) */
         }
         if (mode == 1 || mode == 3 || (a0 & 0x1000) || ((a0 & 0x2000) && (dispcnt & 0x80000000u)) || x < 0 ||
-            x + w > W || (mode == 0 && (int)((a2 >> 10) & 3) > p3)) {
+            x + w > W) {
             return 0;
         }
     }
@@ -8863,14 +8866,23 @@ static void ObjSignTake(State2D *st)
     memcpy(sObjSign.oam, st->oam, sizeof(sObjSign.oam));
     memcpy(sObjSign.pltt, st->pltt, sizeof(sObjSign.pltt));
     sObjSignTakes++;
-    st->io[1] &= (u8)~0x98;   /* (DISPCNT: BG3, the sprites and the OBJ window off) */
-    for (k = 0; k < 128; k++) {
-        st->oam[k * 8] = 0;
-        st->oam[k * 8 + 1] = 0x02;   /* (hidden) */
-        st->oam[k * 8 + 2] = 0;
-        st->oam[k * 8 + 3] = 0;
-        st->oam[k * 8 + 4] = 0;
-        st->oam[k * 8 + 5] = 0;
+    st->io[1] &= (u8)~0x88;   /* (DISPCNT: BG3 and the OBJ window off) */
+    {
+        int p3 = Rd16(st->io, 0x0E) & 3;
+
+        for (k = 0; k < 128; k++) {
+            u16 a0 = Rd16(st->oam, (u32)k * 8), a2 = Rd16(st->oam, (u32)k * 8 + 4);
+
+            if (((a0 >> 10) & 3) != 2 && (int)((a2 >> 10) & 3) > p3) {
+                continue;   /* (behind the sign: a weather's, kept) */
+            }
+            st->oam[k * 8] = 0;
+            st->oam[k * 8 + 1] = 0x02;   /* (hidden) */
+            st->oam[k * 8 + 2] = 0;
+            st->oam[k * 8 + 3] = 0;
+            st->oam[k * 8 + 4] = 0;
+            st->oam[k * 8 + 5] = 0;
+        }
     }
 }
 
@@ -9032,7 +9044,14 @@ static u32 ObjSignKey(void)
     u32 bytes = (bg3 & 0x80) ? 64u : 32u, h = 2166136261u, last = 0x400, i;
 
     h = ObjSignHash(h, io, sizeof(sObjSign.io));
-    h = ObjSignHash(h, sObjSign.oam, sizeof(sObjSign.oam));
+    for (i = 0; i < 128; i++) {
+        u16 a0 = Rd16(sObjSign.oam, i * 8), a2 = Rd16(sObjSign.oam, i * 8 + 4);
+
+        if (((a0 >> 10) & 3) != 2 && (int)((a2 >> 10) & 3) > (int)(bg3 & 3)) {
+            continue;   /* (behind BG3: not the sign's) */
+        }
+        h = ObjSignHash(h, sObjSign.oam + i * 8, 8);
+    }
     h = ObjSignHash(h, sObjSign.pltt, sizeof(sObjSign.pltt));
     for (i = 0; i < 1024; i++) {
         u32 entry = Rd16(NitroPort_BgVram, (map + i * 2u) & 0x7FFFFu), tile = entry & 0x3FF;
@@ -9051,7 +9070,8 @@ static u32 ObjSignKey(void)
         SignObj o;
         int ty;
 
-        if (((a0 & 0x200) && !(a0 & 0x100)) || (mode != 0 && mode != 2)) {
+        if (((a0 & 0x200) && !(a0 & 0x100)) || (mode != 0 && mode != 2) ||
+            (mode == 0 && (int)((a2 >> 10) & 3) > (int)(bg3 & 3))) {
             continue;
         }
         ObjSignObjOf(dispcnt, a0, a1, a2, &o);
@@ -9197,7 +9217,7 @@ int NitroPort_Render2DObjSignPaste(uint16_t *over, uint8_t *alpha, uint16_t *und
             int mode = (a0 >> 10) & 3;
             SignObj o;
 
-            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k)) {
+            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k || k > (int)(bg3 & 3))) {
                 continue;
             }
             ObjSignObjOf(dispcnt, a0, a1, a2, &o);
@@ -9379,7 +9399,7 @@ int NitroPort_Render2DObjSignGpu(uint16_t *pic, uint32_t *key, short (*q)[8], in
             int mode = (a0 >> 10) & 3;
             SignObj o;
 
-            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k)) {
+            if (((a0 & 0x200) && !(a0 & 0x100)) || (mode == 2 ? k != 0 : mode != 0 || (int)((a2 >> 10) & 3) != k || k > (int)(bg3 & 3))) {
                 continue;
             }
             ObjSignObjOf(dispcnt, a0, a1, a2, &o);

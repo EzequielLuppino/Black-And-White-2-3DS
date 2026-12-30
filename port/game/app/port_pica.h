@@ -86,6 +86,12 @@ typedef struct NitroPortPresentCompose {
     short scroll3dLine[192];
     /* (the place name sign over the 2D in front, its quads in order; n 0 none) */
     NitroPortSign sign;
+    /* (a weather's sprites, drawn by the GPU: their quads on the DS's 256
+     * columns, back to front, before the sign; objsUnder: before the 2D in
+     * front, behind it; objSides: those on the wider screen's sides, the
+     * DS's x -32 to -1 and 256 to 287) */
+    NitroPortSign objs, objSides;
+    int objsUnder;
 } NitroPortPresentCompose;
 int NitroPort_PicaPresent(const u16 *topLeft, const u16 *topRight, const u16 *bottom, float topX, float topY,
                           float topW, float topH, const NitroPortPresentCompose *compose);
