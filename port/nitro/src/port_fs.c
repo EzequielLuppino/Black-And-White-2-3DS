@@ -807,6 +807,7 @@ static uint32_t sWarmCount, sWarmFill, sWarmOn, sWarmTag, sWarmSeq, sWarmRuns;
 static WarmKey sWarmNew[WARM_NEW_MAX];   /* (this run's misses outside the log) */
 static uint32_t sWarmNewCount;
 uint32_t NitroPort_PakWarmHits;
+extern uint32_t NitroPort_PakRepeatHits;   /* (the repeats, below) */
 static void miss_note(u32 id, u32 card, u64 nanos, u32 bytes);
 
 static int warm_by_key(const void *a, const void *b)
@@ -1125,8 +1126,10 @@ void NitroPort_PakWarmSave(void)
         fresh += warm_find(all[i].id, all[i].blk) < 0;
     }
     fclose(f);
-    NitroPort_Log("[pak] read log written: %lu pieces of %lu (%lu new; %lu KB were read from it this run)",
-                  (unsigned long)n, (unsigned long)total, (unsigned long)fresh, (unsigned long)NitroPort_PakWarmHits);
+    NitroPort_Log("[pak] read log written: %lu pieces of %lu (%lu new; %lu KB were read from it this run; "
+                  "%lu reads were repeats, copied)",
+                  (unsigned long)n, (unsigned long)total, (unsigned long)fresh, (unsigned long)NitroPort_PakWarmHits,
+                  (unsigned long)NitroPort_PakRepeatHits);
 }
 
 static void res_plan(void)
@@ -1327,6 +1330,77 @@ static BOOL res_read(uint32_t id, uint32_t position, void *dest, uint32_t length
     }
     memcpy(dest, r->data + (position - r->start), length);
     return TRUE;
+}
+
+/* ------------------------------------------------------------ the repeats
+ * The last small reads that went to the SD card, kept as they were read:
+ * the same read again is a copy. Each place's music, as the player walks
+ * from a route into a town and back, read the same two 4.8 KB pieces of
+ * the sound archive from the card every time, 20-30 ms each, frames of
+ * 50-100 ms at each crossing (2026-12-30); the read log keeps them only
+ * from the next start, and only with memory left for them. Reads up to
+ * REP_LEN, REP_SLOTS of them, the oldest let go. PORT_REPEATS=0: none. */
+#define REP_SLOTS 32u
+#define REP_LEN (16u * 1024u)
+static struct {
+    uint32_t id, position, length, used;
+    unsigned char *data;
+} sRep[REP_SLOTS];
+static uint32_t sRepClock;
+uint32_t NitroPort_PakRepeatHits;
+
+static int rep_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *v = getenv("PORT_REPEATS");
+        on = v == NULL || atoi(v) != 0;
+    }
+    return on;
+}
+
+/* (the game's thread, under the pack's lock) */
+static BOOL rep_read(uint32_t id, uint32_t position, void *dest, uint32_t length)
+{
+    uint32_t i;
+
+    if (length == 0 || length > REP_LEN || !rep_on()) return FALSE;
+    for (i = 0; i < REP_SLOTS; i++) {
+        if (sRep[i].data != NULL && sRep[i].id == id && sRep[i].position == position && sRep[i].length == length) {
+            memcpy(dest, sRep[i].data, length);
+            sRep[i].used = ++sRepClock;
+            NitroPort_PakRepeatHits++;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* (the game's thread, under the pack's lock) A read that went to the card,
+ * kept in the least recently used slot. */
+static void rep_put(uint32_t id, uint32_t position, const void *src, uint32_t length)
+{
+    uint32_t i, best = 0;
+
+    if (length == 0 || length > REP_LEN || !rep_on()) return;
+    for (i = 0; i < REP_SLOTS; i++) {
+        if (sRep[i].data == NULL) {
+            best = i;   /* (an empty one) */
+            break;
+        }
+        if (sRep[i].used < sRep[best].used) best = i;
+    }
+    if (sRep[best].data == NULL || sRep[best].length < length) {
+        unsigned char *d = (unsigned char *)realloc(sRep[best].data, length);
+        if (d == NULL) return;
+        sRep[best].data = d;
+    }
+    memcpy(sRep[best].data, src, length);
+    sRep[best].id = id;
+    sRep[best].position = position;
+    sRep[best].length = length;
+    sRep[best].used = ++sRepClock;
 }
 
 /* (the game's thread) A read inside what's kept and filled: copied. */
@@ -1544,6 +1618,9 @@ FSResult NitroPort_PakArchiveProc(FSFile *file, FSCommandType command)
                 kept = 3;
                 NitroPort_PakWarmHits += (length + 1023u) / 1024u;
             }
+            if (!kept && rep_read(file->body.file.fileId, position, file->arg.readFile.buffer, length)) {
+                kept = 4;
+            }
             NitroPort_PakUnlock();
         }
         if (kept == 1) {
@@ -1564,6 +1641,25 @@ FSResult NitroPort_PakArchiveProc(FSFile *file, FSCommandType command)
             if (card1 != card0) {
                 miss_note(file->body.file.fileId, card1 - card0, NitroPortPlatform_Nanoseconds() - t0, length);
                 warm_note(file->body.file.fileId, position, length, NitroPortPlatform_Nanoseconds() - t0);
+                if (read == PAK_OK) {
+                    rep_put(file->body.file.fileId, position, file->arg.readFile.buffer, length);
+                }
+                {
+                    /* (PORT_PAK_MISSLOG=1, a diagnosis: each read that went
+                     * to the card, the [cardread] lines) */
+                    static int on = -1;
+
+                    if (on < 0) {
+                        const char *v = getenv("PORT_PAK_MISSLOG");
+                        on = v != NULL && v[0] == '1';
+                    }
+                    if (on) {
+                        NitroPort_Log("[cardread] id %lu pos %lu len %lu: %lu card reads, %lu us",
+                                      (unsigned long)file->body.file.fileId, (unsigned long)position,
+                                      (unsigned long)length, (unsigned long)(card1 - card0),
+                                      (unsigned long)((NitroPortPlatform_Nanoseconds() - t0) / 1000u));
+                    }
+                }
             }
             NitroPort_PakUnlock();
         }
