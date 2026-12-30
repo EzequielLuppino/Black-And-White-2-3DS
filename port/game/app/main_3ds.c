@@ -177,6 +177,25 @@ int NitroPort_PlainBuildingEntrance(void)
     }
     return plain;
 }
+/* (src/system/zone_weather.c) A weather for every zone outdoors, to test
+ * the field's speed with one: PORT_WEATHER=<its number> (1 snow, 2 rain,
+ * 4 a blizzard: include/system/zone_weather.h); -1, none: the zone's own. */
+int NitroPort_ForcedWeather(void)
+{
+    static int weather = -2;
+
+    if (weather == -2) {
+        const char *v = getenv("PORT_WEATHER");
+
+        weather = v != NULL && v[0] >= '0' && v[0] <= '9' ? atoi(v) : -1;
+        if (weather >= 0) {
+            extern void NitroPort_Log(const char *fmt, ...);
+
+            NitroPort_Log("[weather] weather %d in every zone outdoors (PORT_WEATHER)", weather);
+        }
+    }
+    return weather;
+}
 void NitroPort_SetWide(int on)
 {
     sWideOn = on != 0;

@@ -39,10 +39,26 @@ static const EntralinkWeatherFlag ENTRALINK_WEATHER_FLAG_ZONE_LOOKUP[25] = {
     { 0x13a, 0x9ad }, { 0x13b, 0x9b2 }, { 0x13c, 0x9b5 }, { 0x129, 0x9ae }, { 0x12a, 0x9af },
 };
 
+#if defined(SDK_PORT_3DS)
+// The 3DS port: a weather set for every zone outdoors (one where the bicycle can be ridden), to test the field's
+// speed with one (PORT_WEATHER=<the weather's number>; NitroPort_ForcedWeather, -1 none)
+extern int NitroPort_ForcedWeather(void);
+#endif
+
 u8 GetWeatherAll(GameSystem *gsys, u32 zoneId) {
     GameData *gameData = GSYS_GetGameData(gsys);
     Calendar *calendar = GetCalendar(gameData);
     u32 weather;
+
+#if defined(SDK_PORT_3DS)
+    {
+        int forced = NitroPort_ForcedWeather();
+
+        if (forced >= 0 && forced < WEATHER_MAX && GetZoneFlagsEnableCycling((u16)zoneId)) {
+            return (u8)forced;
+        }
+    }
+#endif
 
     weather = GetDefaultWeatherValue(gameData, zoneId);
     if (weather != WEATHER_NONE) {
