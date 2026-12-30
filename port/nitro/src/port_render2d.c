@@ -4328,6 +4328,26 @@ static BOOL DrawObjs(const Engine *e, const ObjFrame *f, u32 dispcnt, int y, Obj
                 if (n > end - sx) {
                     n = end - sx;
                 }
+                if (obj->mode == 2 && !obj->bpp8) {
+                    /* (a window's sprite, 4 bits a pixel: only which of
+                     * its pixels aren't clear, from the tile's row read
+                     * once; the place name sign's masks, 2026-12-30) */
+                    u32 row = (u32)vram[addr & mask] | (u32)vram[(addr + 1u) & mask] << 8 |
+                              (u32)vram[(addr + 2u) & mask] << 16 | (u32)vram[(addr + 3u) & mask] << 24;
+                    u8 *win = out->window + obj->ox + sx;
+
+                    if (n == 8 && ((row - 0x11111111u) & ~row & 0x88888888u) == 0) {
+                        memset(win, 1, 8);   /* (no clear pixel: all of them) */
+                    } else {
+                        for (i = 0; i < n; i++, tx += step) {
+                            if ((row >> ((tx & 7) * 4)) & 0xFu) {
+                                win[i] = 1;
+                            }
+                        }
+                    }
+                    sx += n;
+                    continue;
+                }
                 for (i = 0; i < n; i++, tx += step) {
                     int x = obj->ox + sx + i;
                     u32 index;
