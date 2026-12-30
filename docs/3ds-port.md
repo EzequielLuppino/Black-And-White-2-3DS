@@ -2998,3 +2998,13 @@ draws (the stereo strength, the texture coordinates' shift, the view's matrix) w
 `batch_stereo`'s flat batches drawn raw took the batch before's stereo strength with the 3D slider up (since
 the raw path took most draws). No visual bugs (the user, watching two playbacks). `scripted_run.sh`: a log cut
 short as the game closed is taken from the card through bw2-host.
+
+**The fades' compose (2026-12-29).** Frames without the 3D layer (fades, doors, map changes) are composed by
+the CPU (the GPU's compose needs the 3D): the top screen's compose 7.4 ms a frame in those stretches of the
+scripted walk, the present's hand-off ~3.6. `NitroPort_ComposeScreen` now fills a whole fade (the master
+brightness at 16: white or black whatever is under it, as `Brighten`/`Darken` give) and does a fade over the 2D
+alone through two tables made for the frame's factor (red and green together, then blue: every 15-bit colour,
+both modes and all factors the same as the per-pixel math, checked). The walk's CPU composes: 1,788 the 2D as it
+is (a copy), 382 fills, 363 table fades, 98 with the 3D or the front 2D; the top screen's compose 7.44 -> 3.16 ms
+a frame there. No visual bugs (the user, watching two playbacks). The present's hand-off is as it was: the
+picture changes each frame of a fade, and its one-colour shortcut is the GPU compose's alone.

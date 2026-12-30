@@ -1402,6 +1402,14 @@ static void Probe_Log(unsigned frames)
                           sWideFrames, sWideOffFrames, (unsigned long)NitroPort_PicaWidePresents,
                           (unsigned long)NitroPort_PicaWideCleared);
         }
+        {
+            extern unsigned NitroPort_ComposeKinds[4];
+
+            NitroPort_Log("[present] the CPU's composes: the 2D as it is %u, a whole fade's fill %u, a fade over the 2D "
+                          "%u, with the 3D or the front 2D %u",
+                          NitroPort_ComposeKinds[0], NitroPort_ComposeKinds[1], NitroPort_ComposeKinds[2],
+                          NitroPort_ComposeKinds[3]);
+        }
         NitroPort_Log("[present] not composed by the GPU: off %lu, capture plan %lu, screens %lu, A below %lu, "
                       "no 3D layer %lu, line scroll %lu, tint %lu, capture armed %lu, no textures %lu, outlined %lu; "
                       "GPU thread: %lu wakes, presents %lu us in all",

@@ -78,6 +78,10 @@ static uint16_t Darken(uint16_t c, int evy)
     return (uint16_t)(r | (g << 5) | (b << 10));
 }
 
+/* (the CPU's composes by kind: the 2D as it is, a whole fade's fill, a fade
+ * over the 2D alone, the rest; main_3ds.c's [present] line) */
+unsigned NitroPort_ComposeKinds[4];
+
 void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *split,
                              const uint16_t *img3d, const uint8_t *alpha3d, uint16_t *out)
 {
@@ -94,8 +98,57 @@ void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *sp
     if (!hasImage && !hasOver && (mbFactor == 0 || (mbMode != 1 && mbMode != 2))) {
         /* (nothing over the 2D and no fade: the picture is the 2D) */
         memcpy(out, under, (size_t)W * H * sizeof(*out));
+        NitroPort_ComposeKinds[0]++;
         return;
     }
+    if (mbFactor == 16 && (mbMode == 1 || mbMode == 2)) {
+        /* (a whole fade: white or black, whatever is under it, as Brighten
+         * and Darken give at 16. Each pixel worked out was 2-3 ms of each
+         * of a fade's frames on an Old 3DS, 2026-12-29) */
+        uint16_t c = mbMode == 1 ? 0x7FFFu : 0u;
+        int i;
+
+        if (c == 0) {
+            memset(out, 0, (size_t)W * H * sizeof(*out));
+        } else {
+            for (i = 0; i < W * H; i++) {
+                out[i] = c;
+            }
+        }
+        NitroPort_ComposeKinds[1]++;
+        return;
+    }
+    if (!hasImage && !hasOver) {
+        /* (a fade over the 2D alone: Brighten or Darken through tables made
+         * for this frame's factor, red and green together, then blue: the
+         * same colours, two look-ups a pixel) */
+        static uint16_t rg[1024], bl[32];
+        static int tabMode = -1, tabFactor = -1;
+        int i;
+
+        if (tabMode != mbMode || tabFactor != mbFactor) {
+            for (i = 0; i < 1024; i++) {
+                uint16_t v = mbMode == 1 ? Brighten((uint16_t)i, mbFactor) : Darken((uint16_t)i, mbFactor);
+
+                rg[i] = (uint16_t)(v & 0x3FFu);
+            }
+            for (i = 0; i < 32; i++) {
+                uint16_t v = mbMode == 1 ? Brighten((uint16_t)(i << 10), mbFactor) : Darken((uint16_t)(i << 10), mbFactor);
+
+                bl[i] = (uint16_t)(v & 0x7C00u);
+            }
+            tabMode = mbMode;
+            tabFactor = mbFactor;
+        }
+        for (i = 0; i < W * H; i++) {
+            uint16_t c = under[i];
+
+            out[i] = (uint16_t)(rg[c & 0x3FFu] | bl[(c >> 10) & 31u]);
+        }
+        NitroPort_ComposeKinds[2]++;
+        return;
+    }
+    NitroPort_ComposeKinds[3]++;
     for (y = 0; y < H; y++) {
         int scroll = split->scroll3dLines && y < H ? split->scroll3dLine[y] : split->scroll3d;
 
