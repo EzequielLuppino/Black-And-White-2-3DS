@@ -3008,3 +3008,10 @@ both modes and all factors the same as the per-pixel math, checked). The walk's 
 is (a copy), 382 fills, 363 table fades, 98 with the 3D or the front 2D; the top screen's compose 7.44 -> 3.16 ms
 a frame there. No visual bugs (the user, watching two playbacks). The present's hand-off is as it was: the
 picture changes each frame of a fade, and its one-colour shortcut is the GPU compose's alone.
+
+**The CPU-composed pictures' tags from their compose (2026-12-29).** The present hashed each upper picture the CPU
+composed (96 KB) to see whether its slot had it already. Now the compose's kind says it: the 2D as it is, the
+2D's tag (kept while engine A isn't drawn: `sUnderHash`); a whole fade's fill, its colour's; a fade over the 2D,
+the 2D's tag with the fade's mode and factor; else hashed as before. The same content always the same tag. The
+walk: 919 pictures tagged so, the present's hand-off in the CPU-composed stretches 3.60 -> 3.01 ms a frame; no
+visual bugs (the user, watching a playback).

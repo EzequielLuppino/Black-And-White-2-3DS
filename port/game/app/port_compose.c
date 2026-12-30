@@ -81,6 +81,10 @@ static uint16_t Darken(uint16_t c, int evy)
 /* (the CPU's composes by kind: the 2D as it is, a whole fade's fill, a fade
  * over the 2D alone, the rest; main_3ds.c's [present] line) */
 unsigned NitroPort_ComposeKinds[4];
+/* (the last compose's kind (0-3, as NitroPort_ComposeKinds), its fade's
+ * mode and factor, a fill's colour: for the present's tag, main_3ds.c) */
+int NitroPort_ComposeLastKind, NitroPort_ComposeLastMode, NitroPort_ComposeLastFactor;
+unsigned NitroPort_ComposeLastColor;
 
 void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *split,
                              const uint16_t *img3d, const uint8_t *alpha3d, uint16_t *out)
@@ -99,6 +103,7 @@ void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *sp
         /* (nothing over the 2D and no fade: the picture is the 2D) */
         memcpy(out, under, (size_t)W * H * sizeof(*out));
         NitroPort_ComposeKinds[0]++;
+        NitroPort_ComposeLastKind = 0;
         return;
     }
     if (mbFactor == 16 && (mbMode == 1 || mbMode == 2)) {
@@ -116,6 +121,8 @@ void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *sp
             }
         }
         NitroPort_ComposeKinds[1]++;
+        NitroPort_ComposeLastKind = 1;
+        NitroPort_ComposeLastColor = c;
         return;
     }
     if (!hasImage && !hasOver) {
@@ -146,9 +153,13 @@ void NitroPort_ComposeScreen(const uint16_t *under, const NitroRender2DSplit *sp
             out[i] = (uint16_t)(rg[c & 0x3FFu] | bl[(c >> 10) & 31u]);
         }
         NitroPort_ComposeKinds[2]++;
+        NitroPort_ComposeLastKind = 2;
+        NitroPort_ComposeLastMode = mbMode;
+        NitroPort_ComposeLastFactor = mbFactor;
         return;
     }
     NitroPort_ComposeKinds[3]++;
+    NitroPort_ComposeLastKind = 3;
     for (y = 0; y < H; y++) {
         int scroll = split->scroll3dLines && y < H ? split->scroll3dLine[y] : split->scroll3d;
 

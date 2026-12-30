@@ -147,6 +147,7 @@ static u32 sPresentsQueued, sPresentsDone, sPresentsDropped;   /* (the GPU prese
 static int sPresentSkip = 1;               /* (PresentRun: screens left out when unchanged) */
 static u32 sPresentScreensSkipped[2];      /* (the upper, the lower) */
 static u32 sPresentReused[6];
+static u32 sPresentTagged;   /* (upper pictures tagged by their CPU compose, sPixTagKind: the [present] line) */
 static u32 sMidFramesShown;               /* (frames composed from an in-between scene) */              /* (PresentQueue's pictures already in their slot, by TAG_) */
 /* (the [audio] line) Times the DSP had played every buffer queued: it ran
  * dry and the sound broke up. */
@@ -1332,12 +1333,12 @@ static void Probe_Log(unsigned frames)
         }
         NitroPort_Log("[present] screens left as they were (unchanged): upper %lu, lower %lu; 3D images outlined "
                       "for the GPU's compose %lu; pictures already in their slot: upper %lu %lu, lower %lu, 3D %lu "
-                      "%lu, front %lu",
+                      "%lu, front %lu; upper pictures tagged by their compose %lu",
                       (unsigned long)sPresentScreensSkipped[0], (unsigned long)sPresentScreensSkipped[1],
                       (unsigned long)NitroPort_Gx3dRawEdgeImages, (unsigned long)sPresentReused[0],
                       (unsigned long)sPresentReused[1], (unsigned long)sPresentReused[2],
                       (unsigned long)sPresentReused[3], (unsigned long)sPresentReused[4],
-                      (unsigned long)sPresentReused[5]);
+                      (unsigned long)sPresentReused[5], (unsigned long)sPresentTagged);
         {
             extern u32 NitroPort_PicaComposeUnderSkipped, NitroPort_PicaComposeUnderFolded;
 
@@ -2924,6 +2925,13 @@ static u32 sOverSerial, sOverHashedSerial = 0xFFFFFFFFu, sOverHash;
  * count each slot's wider sides were made at, plus one, 0 for none: made
  * every frame, 2026-12-09) */
 static u32 sUnderHashedSerial = 0xFFFFFFFFu, sUnderHash;
+/* (the CPU's compose of sPixels[0] this frame from sUnder[0]: its kind, for
+ * the present's tag without hashing the picture: the 2D as it is, its tag;
+ * a whole fade's fill, its colour's; a fade over the 2D, the 2D's tag with
+ * the fade's. Frames without the 3D layer hashed it, 96 KB, every frame,
+ * 2026-12-29. sPixTagFrame: the frame it's for, else not known) */
+static int sPixTagKind = -1;
+static unsigned long sPixTagFrame;
 /* (the lower screen the same way, when the game's thread draws engine B (no
  * helper): its drawings counted (sSubSerial); the count, master brightness
  * and 3D bit sPixels[1] was last composed with (sSubComposedSerial, plus
@@ -3240,6 +3248,27 @@ static void PresentQueueTo(const uint16_t *topLeft, const uint16_t *topRight, co
 
         if (topLeft == sUnder[0] && sUnderHashedSerial == sOverSerial) {
             t = sUnderHash;   /* (engine A not drawn since it was hashed) */
+        } else if (topLeft == sPixels[0] && sPixTagFrame == sFrame && sPixTagKind >= 0 && sPixTagKind <= 2) {
+            extern int NitroPort_ComposeLastMode, NitroPort_ComposeLastFactor;
+            extern unsigned NitroPort_ComposeLastColor;
+
+            if (sPixTagKind == 1) {
+                t = ((0x46494C4Cu ^ NitroPort_ComposeLastColor) * 16777619u) | 1u;
+            } else {
+                u32 u;
+
+                if (sUnderHashedSerial == sOverSerial) {
+                    u = sUnderHash;
+                } else {
+                    u = PresentHashWords(sUnder[0], 256 * 192 / 2, 0x811C9DC5u);
+                    sUnderHashedSerial = sOverSerial;
+                    sUnderHash = u;
+                }
+                t = sPixTagKind == 0 ? u
+                                     : ((u ^ (0x9E3779B1u * (u32)(NitroPort_ComposeLastMode * 32 +
+                                                                 NitroPort_ComposeLastFactor + 1))) * 16777619u) | 1u;
+            }
+            sPresentTagged++;
         } else {
             t = PresentHashWords(topLeft, 256 * 192 / 2, 0x811C9DC5u);
             sUnderHashedSerial = topLeft == sUnder[0] ? sOverSerial : 0xFFFFFFFFu;
@@ -4236,6 +4265,12 @@ static void DisplayFrame(u64 perfT0)
          * doing it twice was two thirds of it for nothing). */
         if (!gpuCompose) {
             NitroPort_ComposeScreen(sUnder[0], &sSplit[0], img3dL, alphaL, sPixels[0]);
+            {
+                extern int NitroPort_ComposeLastKind;
+
+                sPixTagKind = NitroPort_ComposeLastKind;
+                sPixTagFrame = sFrame;
+            }
             if (sStereo) {
                 NitroPort_ComposeScreen(sUnder[0], &sSplit[0], img3dR, alphaR, sPixelsRight[0]);
             } else {
