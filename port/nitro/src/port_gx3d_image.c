@@ -738,6 +738,19 @@ static void mark_edges_raw(uint32_t *dst,const uint32_t *src,const uint32_t *dep
 }
 static const uint32_t *sRawCurSource[2];   /* (the images copied: the GPU's read-back buffers) */
 static int convert_pending(void);
+extern volatile uint32_t NitroPort_VBlankSerial;
+/* (the screen's own V-blanks, main_3ds.c's: the game's, NitroPort_VBlankSerial,
+ * are its frames, often slower; without it those) */
+uint32_t (*NitroPort_ScreenVBlanks)(void);
+uint32_t NitroPort_Gx3dScreenVBlank(void)
+{
+    return NitroPort_ScreenVBlanks?NitroPort_ScreenVBlanks():NitroPort_VBlankSerial;
+}
+static uint32_t sTakeVBlank;
+/* (the 3D pictures taken for the screens by the screen's V-blanks apart,
+ * 0-11 and 12+: what is shown, not when each is drawn (main_3ds.c's
+ * [frametime] counts those); the [shown] line, 2026-12-29) */
+volatile uint32_t NitroPort_Gx3dShownGaps[13];
 int NitroPort_Gx3dTakeRaw(void)
 {
     const uint32_t *image,*right;
@@ -749,6 +762,11 @@ int NitroPort_Gx3dTakeRaw(void)
     if(!sPending){
         unlock();
         return sRawCurValid?0:-1;
+    }
+    {
+        uint32_t vb=NitroPort_Gx3dScreenVBlank(),gap=vb-sTakeVBlank;
+        if(sRawCurValid)__atomic_fetch_add(&NitroPort_Gx3dShownGaps[gap>12u?12u:gap],1u,__ATOMIC_RELAXED);
+        sTakeVBlank=vb;
     }
     if(sPendingHasEdges && !__atomic_load_n(&sRawEdges,__ATOMIC_RELAXED)){
         /* (outlined: the CPU's conversion draws them) */

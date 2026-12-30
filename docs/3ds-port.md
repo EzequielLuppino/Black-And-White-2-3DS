@@ -3015,3 +3015,15 @@ composed (96 KB) to see whether its slot had it already. Now the compose's kind 
 the 2D's tag with the fade's mode and factor; else hashed as before. The same content always the same tag. The
 walk: 919 pictures tagged so, the present's hand-off in the CPU-composed stretches 3.60 -> 3.01 ms a frame; no
 visual bugs (the user, watching a playback).
+
+**The 3D pictures as shown, and frame caps tried (2026-12-29).** The `[frametime]` line counts the 3D pictures as
+the drawing thread finishes them; a `[shown]` line now counts them as the display takes them for the screens,
+by the screen's own V-blanks apart (citro3d's frame counter, through `NitroPort_ScreenVBlanks`), and
+`stutter.py` sums those up too ("3D pictures shown": median, spread, stutters among them). On the scripted walk
+the shown ones: ~16 a second, ~2.4 stutters (4+ V-blanks) a second, ~15% of them, against ~3.7 a second
+counted as drawn. Frame caps were tried and dropped (two scripted walks each): at most 30 a second, the
+1-V-blank catch-ups gone but the stutters the same (2.4-2.7 a second); at most 20 (each picture held to 3
+V-blanks), worse whatever was done with the scenes: each third left out, 4.2-4.5 stutters a second (34%), left out
+only while a picture waited, 4.5-5.0, none left out, 3.9-4.1, with 12 pictures a second shown: the field's new
+pictures come ~3.7 V-blanks apart on average with a fifth 4+ apart (the geometry thread behind), and a cap only
+holds back the early ones.

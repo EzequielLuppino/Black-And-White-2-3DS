@@ -2059,6 +2059,19 @@ static void Perf_OnFrame(u64 t0, u64 t2, u64 t2b, u64 t2c, u64 t2d, u64 t3, u64 
                 sGameFrameHist[k] = 0;
             }
             NitroPort_Log("[frametime] %s", line);
+            {
+                /* (the 3D pictures taken for the screens, by V-blanks apart:
+                 * what is shown, as the [frametime] line's are what's drawn) */
+                extern volatile uint32_t NitroPort_Gx3dShownGaps[13];
+
+                at = 0;
+                for (k = 0; k < 13; k++) {
+                    at += (size_t)snprintf(line + at, sizeof(line) - at, " %lu",
+                                           (unsigned long)__atomic_exchange_n(&NitroPort_Gx3dShownGaps[k], 0u,
+                                                                              __ATOMIC_ACQ_REL));
+                }
+                NitroPort_Log("[shown] 3D pictures shown by V-blanks apart 0-12+:%s", line);
+            }
         }
         /* (whole microseconds: doubles here came out garbled) */
         NitroPort_Log("[2dsplit] us a frame: A checks %lu draws %lu, B checks %lu draws %lu",
@@ -3895,6 +3908,15 @@ static void SnapIfAsked(void)
     }
 }
 #endif
+
+/* (the screen's V-blanks, for port_gx3d_image.c's cap and its [shown]
+ * line: the game's own V-blanks are its frames) */
+static uint32_t ScreenVBlanks(void)
+{
+    extern u32 C3D_FrameCounter(int id);
+
+    return C3D_FrameCounter(0);
+}
 
 static void DisplayFrame(u64 perfT0)
 {
@@ -7985,6 +8007,12 @@ int main(int argc, char **argv)
 #endif
             NitroPort_Log("[pokebw2] scenes a frame apart: %s", NitroPort_Gx3dHalfRate
                           ? "every other one left out (PORT_GX3D_HALF=0: all drawn)" : "all drawn");
+        }
+        {
+            /* (the screen's V-blanks for port_gx3d_image.c's [shown] line) */
+            extern uint32_t (*NitroPort_ScreenVBlanks)(void);
+
+            NitroPort_ScreenVBlanks = ScreenVBlanks;
         }
 #if PORT_DEBUG
         if (getenv("PORT_INTERP") != NULL) {
