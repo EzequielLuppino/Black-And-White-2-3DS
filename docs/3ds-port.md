@@ -3034,3 +3034,17 @@ game's thread's encryption functions 3.1% of its samples in the field. Its answe
 stored bytes hash the same (a read leaves them as they were; a change of HP, a Pokemon or the order changes
 them), the hash a word at a time: the encryption 1.2% (the game's own reads). The follower as before, changing with
 the lead and after a faint (the user).
+
+**Compiled draw groups, tried and taken out (2026-12-30).** The replay's group census
+(`GX3D_CFLAGS="-DGX3D_REPLAY_MERGE1 -DGX3D_GROUPCENSUS"`, printed at exit) sorts the drawn vertices by their
+draw group: the big field maps (recordings 2788, 2977, 801) 73-77% in repeat groups with a box, in view; the
+other recordings (few groups, all in view, lit animated models: battles, probably) 31-36%, and 52-61% in
+skinned groups (a matrix restore every ~1.4 vertices). It also counts `shade()`'s misses that the same
+transformed normal and lights gave before: 98% of them in those recordings, in the same scene
+(`GC_PER_SCENE=1`), as the light cache forgets at each restore: ~13% of core 1 there, ~2% on the big maps.
+Compiled groups (a repeat group in view decoded once, its absolute vertices and coordinates run through
+`submit_vertex`): every scene the same in all 42 replay runs, but only 2.92 to 2.89 M ARM instructions a
+scene (core 1 ~2%): the commands' reading was ~50 instructions a vertex, the compiled run ~35, and
+`work_packets`' time is mostly the scene's state commands. `submit_vertex` (~200 a vertex: the transform's
+rows with their saturation, the ring's stores) is the cost; a loop of its own for such groups ~9% at best.
+Not kept.

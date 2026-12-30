@@ -486,6 +486,32 @@ static uint16_t shade(uint32_t value)
     for(j=0;j<3;j++)normal[j]=signbits(value>>(j*10),10)*8;
     transform_vector(normal,&s.vec,transformed);
     if(sLightCache.dirty)update_light_cache();
+#ifdef GX3D_GROUPCENSUS
+    {
+        /* (the census: would this miss be a hit with the result kept by
+         * what it depends on, the normal as transformed and the lights?) */
+        extern unsigned long long NitroPort_GcShadeMiss,NitroPort_GcShadeWould;
+        static unsigned long long *seen;
+        unsigned long long h=1469598103934665603ull;
+        const uint8_t *q;size_t k;
+#define GC_MIX(ptr,len) for(q=(const uint8_t *)(ptr),k=0;k<(len);k++)h=(h^q[k])*1099511628211ull
+        extern unsigned NitroPort_GcScene;
+        extern void *calloc(size_t,size_t);
+        extern char *getenv(const char *);
+        if(!seen)seen=calloc(1u<<22,sizeof(*seen));
+        if(getenv("GC_PER_SCENE"))GC_MIX(&NitroPort_GcScene,sizeof(NitroPort_GcScene));
+        GC_MIX(transformed,sizeof(transformed));GC_MIX(s.lightDir,sizeof(s.lightDir));GC_MIX(s.lightHalf,sizeof(s.lightHalf));
+        GC_MIX(&sLightCache,sizeof(sLightCache));k=s.attr&15u;h^=k*0x9E37ull;h*=1099511628211ull;
+        GC_MIX(&s.emission,sizeof(s.emission));GC_MIX(&s.useShininess,sizeof(s.useShininess));GC_MIX(s.shininess,sizeof(s.shininess));
+#undef GC_MIX
+        if(!h)h=1;
+        NitroPort_GcShadeMiss++;
+        for(k=(size_t)(h&((1u<<22)-1u));;k=(k+1)&((1u<<22)-1u)){
+            if(seen[k]==h){NitroPort_GcShadeWould++;break;}
+            if(!seen[k]){seen[k]=h;break;}
+        }
+    }
+#endif
     for(i=0;i<4;i++)if(s.attr&(1u<<i)){
         int64_t dot=0,halfDot=0;
         unsigned diffuse,specIntensity;
@@ -2835,6 +2861,9 @@ static void submit_vertex(void)
         }
     }
     sDiag.vertices++;
+#ifdef GX3D_GROUPCENSUS
+    { extern unsigned long long NitroPort_GcAll; NitroPort_GcAll++; }
+#endif
     if(vp->clip[3]<=0)sDiag.behind++;
     if(__builtin_expect(sTraceLeft>0,0)){
         NitroPort_Log("[gxtr] vtx src (%d,%d,%d) clip (%d,%d,%d,%d) pos %ld %ld / %ld %ld left %d",
@@ -4263,6 +4292,42 @@ static int hidden_test(const VertexScan *vp,StreamCursor *sc,const StreamCursor 
  * in it and where its first vertex starts from (a relative vertex adds to
  * it). state 1: no box (another command among the vertices, or none);
  * 2: the box; 3: it ends past its block (as before: skip_hidden_worth). */
+#ifdef GX3D_GROUPCENSUS
+#include <stdio.h>
+#include <stdlib.h>
+/* (the replay's census of the vertices drawn, never in the 3DS program: by
+ * the kind of draw group they're in, for compiled groups' worth, 2026-12-30)
+ * 1 a known group with a box, in view; 2 one with a box seen first now;
+ * 3 another command among its vertices; 4 it ends past its block; 5 no
+ * record (the cache off); 6 texture coordinates from normals or vertices;
+ * 0 outside any group seen by work_packets' BEGIN_VTXS. And shade()'s
+ * misses that the same transformed normal and lights had given before
+ * (GC_PER_SCENE=1: in the same scene). Printed at the replay's exit. */
+static int sGcLast,sGcCat;
+static unsigned long long sGcVerts[8],sGcOps[8][256],sGcGroups[8];
+unsigned NitroPort_GcScene;
+unsigned long long NitroPort_GcAll,NitroPort_GcShadeMiss,NitroPort_GcShadeWould;
+#define sGcAll NitroPort_GcAll
+static void gc_report(void) __attribute__((destructor));
+static void gc_report(void)
+{
+    int c,o;
+    static const char *names[8]={"no BEGIN seen","repeat, box, in view","new, box, in view","other command inside",
+                                 "past its block","no record","texgen 2/3","?"};
+    fprintf(stderr,"[gcensus] vertices transformed %llu\n",sGcAll);
+    fprintf(stderr,"[gcensus] shade misses %llu, of them the same transformed normal and lights before %llu\n",
+            NitroPort_GcShadeMiss,NitroPort_GcShadeWould);
+    for(c=0;c<7;c++){
+        fprintf(stderr,"[gcensus] %-22s groups %8llu vertices %9llu (%.1f%%)",names[c],sGcGroups[c],sGcVerts[c],
+                sGcAll?100.0*sGcVerts[c]/sGcAll:0.0);
+        for(o=0;o<256;o++)if(sGcOps[c][o])fprintf(stderr," %02x:%llu",o,sGcOps[c][o]);
+        fprintf(stderr,"\n");
+    }
+}
+#define GC_LAST(c) (sGcLast=(c))
+#else
+#define GC_LAST(c) ((void)0)
+#endif
 typedef struct GroupRec {
     uint32_t h1,h2,count,i,word,endI,endWord;
     int32_t start[3];
@@ -4294,12 +4359,13 @@ static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
     VertexScan v;
     int definite,crossed;
 
-    if(((s.texparam>>30)&3u)>=2u)return 0;
+    if(((s.texparam>>30)&3u)>=2u){GC_LAST(6);return 0;}
     g=group_slot(h1,h2,sc->c.i,sc->c.word);
     if(group_is(g,h1,h2,sc->c.count,sc->c.i,sc->c.word)){
         NitroPort_Gx3dGroupStats[0]++;
-        if(g->state==1)return 0;
-        if(g->state==3)return -1;
+        if(g->state==1){GC_LAST(3);return 0;}
+        if(g->state==3){GC_LAST(4);return -1;}
+        GC_LAST(1);
         end=*sc;
         end.c.i=g->endI;end.c.word=g->endWord;
         if(hidden_test(&g->v,sc,&end)){NitroPort_Gx3dGroupStats[2]++;sGroupSkipsScene+=g->v.n;return 1;}
@@ -4312,6 +4378,7 @@ static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
             g->start[0]=s.coord[0];g->start[1]=s.coord[1];g->start[2]=s.coord[2];
             g->state=1;
         }
+        GC_LAST(3);
         return 0;
     }
     g->h1=h1;g->h2=h2;g->count=sc->c.count;g->i=sc->c.i;g->word=sc->c.word;
@@ -4321,8 +4388,10 @@ static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
     if(crossed || end.r!=sc->r || end.single || !end.c.word){
         g->state=3;
         NitroPort_Gx3dGroupStats[3]++;
+        GC_LAST(4);
     }else{
         g->state=2;
+        GC_LAST(2);
         g->v=v;
         g->endI=end.c.i;g->endWord=end.c.word;
     }
@@ -4342,6 +4411,9 @@ int NitroPort_Gx3dGroupsActive(void)
 static void group_scene_end(void)
 {
     static unsigned quiet,idle;
+#ifdef GX3D_GROUPCENSUS
+    { extern unsigned NitroPort_GcScene; NitroPort_GcScene++; }
+#endif
     if(!NitroPort_Gx3dGroupCache)return;
     if(sGroupSkipsScene>=256u){
         quiet=0;idle=0;
@@ -4422,6 +4494,11 @@ static uint32_t work_packets(uint32_t r,uint32_t end,uint32_t i,uint32_t word)
             unsigned o=word&255u;
             const uint32_t *p=&w[i];
             word>>=8;
+#ifdef GX3D_GROUPCENSUS
+            if(o>=0x23u && o<=0x28u)sGcVerts[sGcCat]++;
+            else if(o==0x41u){sGcOps[sGcCat][o]++;sGcCat=0;}
+            else if(o!=0x40u && o)sGcOps[sGcCat][o]++;
+#endif
             switch(o){
             case 0x00:break;
             case 0x20:s.rgb=p[0]&0x7FFF;s.rgbPending=0;i++;break;
@@ -4470,9 +4547,16 @@ static uint32_t work_packets(uint32_t r,uint32_t end,uint32_t i,uint32_t word)
                 NitroPort_LcGroups++;
 #endif
                 {
+#ifdef GX3D_GROUPCENSUS
+                    sGcLast=5;
+#endif
                     int skipped=groups?group_skip(&sc,gh1,gh2):-1;
                     if(skipped<0)skipped=skip_hidden_worth() && skip_hidden_noted(skip_hidden_vertices(&sc));
                     else skip_hidden_noted(skipped);
+#ifdef GX3D_GROUPCENSUS
+                    sGcCat=skipped?0:sGcLast;
+                    if(!skipped)sGcGroups[sGcCat]++;
+#endif
                     if(!skipped)break;
                 }
                 {
