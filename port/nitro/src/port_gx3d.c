@@ -2565,6 +2565,12 @@ volatile int NitroPort_Gx3dGpuVertices;
  * (2026-12-11; the flicker first blamed on it was the fragment state's
  * cache). PORT_GPU_SIDES=0, debug builds: inside the view only. */
 int NitroPort_Gx3dGpuSides=1;
+/* The GPU path in W-buffered scenes too (a Pokemon Center's: all its 3D on
+ * the CPU path, ~11 ms a scene of the 3D's thread on an Old 3DS's core 0,
+ * 2026-12-30): each vertex's depth its own W's, as the CPU path's
+ * triangles' at their corners (NitroPort_Gx3dGpuPathVerticesRange).
+ * PORT_GPU_WBUFFER=0 (debug builds): left out of them, as before. */
+int NitroPort_Gx3dGpuWBuffer=1;
 static int sGpuRun, sGpuRunOpen, sGpuLastWBuffer, sGpuStoreState;
 static uint32_t sGpuKeyAttr, sGpuKeyTex, sGpuKeyPltt, sGpuKeySerial;
 static unsigned sGpuRunFrom;   /* (sDiag.vertices where the run began: its length) */
@@ -2654,9 +2660,10 @@ static void gpu_scene_end(uint32_t swapParam)
         sGpuHist[k].cur=0xFFFFu;
     }
     sGpuRunOpen=0;sGpuRun=0;
-    /* (a W-buffered scene: the CPU path's exact depths, port_gx3d_pica.c;
-     * the next scene all on the CPU path) */
-    sGpuLastWBuffer=(swapParam&2u)!=0;
+    /* (a W-buffered scene: with NitroPort_Gx3dGpuWBuffer off, the CPU path's
+     * exact depths, port_gx3d_pica.c, and the next scene all on the CPU
+     * path) */
+    sGpuLastWBuffer=!NitroPort_Gx3dGpuWBuffer && (swapParam&2u)!=0;
 }
 /* (the vertex's run changed, or none was open: the one before noted for
  * the history, the new one on the GPU path or not) */
@@ -4333,11 +4340,16 @@ typedef struct GroupRec {
     int32_t start[3];
     uint32_t state;
     VertexScan v;
+    uint32_t seen;   /* (scenes it's still drawn untested: group_skip) */
 } GroupRec;
 #define GROUP_SLOTS 4096u
 static GroupRec sGroups[GROUP_SLOTS];
 uint32_t NitroPort_Gx3dGroupStats[4];   /* (hits, looks, hidden, groups past their block) */
 static unsigned sGroupSkipsScene;   /* (the vertices of the groups the cache skipped in this scene: group_scene_end) */
+/* (group_skip) A group in view at its box test: tested again only every
+ * this many scenes it's drawn (1: every scene, as before). PORT_GX3D_SEEN
+ * (debug builds) sets it. */
+int NitroPort_Gx3dSeenRetest=4;
 static inline GroupRec *group_slot(uint32_t h1,uint32_t h2,uint32_t i,uint32_t word)
 {
     uint32_t k=h1^(h2*31u)^(i*0x9E3779B1u)^(word*0x85EBCA6Bu);
@@ -4366,9 +4378,16 @@ static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
         if(g->state==1){GC_LAST(3);return 0;}
         if(g->state==3){GC_LAST(4);return -1;}
         GC_LAST(1);
+        /* (in view at its last test: drawn without one for the next
+         * NitroPort_Gx3dSeenRetest - 1 scenes. The same picture: a group
+         * gone out of view is drawn to nothing, each polygon outside the
+         * plane its box was; a Pokemon Center's ~310 groups a scene were
+         * nearly all in view, ~1,150 instructions a test, 2026-12-30) */
+        if(g->seen){g->seen--;return 0;}
         end=*sc;
         end.c.i=g->endI;end.c.word=g->endWord;
         if(hidden_test(&g->v,sc,&end)){NitroPort_Gx3dGroupStats[2]++;sGroupSkipsScene+=g->v.n;return 1;}
+        if(NitroPort_Gx3dSeenRetest>1)g->seen=(uint32_t)NitroPort_Gx3dSeenRetest-1u;
         return 0;
     }
     NitroPort_Gx3dGroupStats[1]++;
@@ -4377,12 +4396,14 @@ static int group_skip(StreamCursor *sc,uint32_t h1,uint32_t h2)
             g->h1=h1;g->h2=h2;g->count=sc->c.count;g->i=sc->c.i;g->word=sc->c.word;
             g->start[0]=s.coord[0];g->start[1]=s.coord[1];g->start[2]=s.coord[2];
             g->state=1;
+            g->seen=0;
         }
         GC_LAST(3);
         return 0;
     }
     g->h1=h1;g->h2=h2;g->count=sc->c.count;g->i=sc->c.i;g->word=sc->c.word;
     g->start[0]=s.coord[0];g->start[1]=s.coord[1];g->start[2]=s.coord[2];
+    g->seen=0;
     /* (a box only when the command that ends it is in the block: the next
      * entry, past the block's hash, may go on with more vertices) */
     if(crossed || end.r!=sc->r || end.single || !end.c.word){
@@ -5741,25 +5762,59 @@ void NitroPort_Gx3dDrainStats(uint32_t *drains,uint64_t *micros)
     *drains=sDrains;
     *micros=sDrainNanos/1000u;
 }
+/* The game's matrix read-backs from the shadow, without waiting for the
+ * geometry thread: 1 drains it first and takes its state, as before.
+ * (The skinning's NODEMIX reads after each joint's commands. The shadow
+ * sees every matrix command: the replay's check, GX3D_SYNCCHECK, found
+ * its answers the drained engine's at every read-back of all 14
+ * recordings; a Pokemon Center's 8 a frame had the game waiting ~17 ms of
+ * its frame for core 1 on an Old 3DS, 2026-12-30.) PORT_GX3D_RBDRAIN=1
+ * (debug builds) for an A/B. */
+#ifdef GX3D_SYNCCHECK
+int NitroPort_Gx3dReadbackDrain=1;
+#else
+int NitroPort_Gx3dReadbackDrain=0;
+#endif
 void NitroPort_Gx3dSyncResults(void)
 {
     RECORD(5,NULL,0);
     initialize();
-    if(sThreaded){
-        /* The game asks for the results right after sending the commands
-         * (the skinning's NODEMIX does, per joint). The shadow's
-         * incremental tracking now sees every command, but the read-back
-         * must be exactly what the engine computed: drain the geometry
-         * thread and take its state as the shadow's, so the registers
-         * (0x640, 0x680) hold it and the game never caches a stale clip
-         * matrix into its joint matrices. */
+    if(sThreaded && NitroPort_Gx3dReadbackDrain){
+        /* Drained: the read-back exactly what the engine computed, its state
+         * taken as the shadow's, so the registers (0x640, 0x680) hold it. */
+#ifdef GX3D_SYNCCHECK
+        /* (the replay's check: what the shadow would answer, against the
+         * drained engine's, at every read-back) */
+        static GeoState sCheckA,sCheckB;
+        static unsigned long sChecks,sCheckBad;
+        sCheckA=sShadow;sCheckA.clipDirty=1;ensure_clip(&sCheckA);
+#endif
         {
             uint64_t t=NitroPortPlatform_Nanoseconds();
             drain();
             sDrainNanos+=NitroPortPlatform_Nanoseconds()-t;
             sDrains++;
         }
+#ifdef GX3D_SYNCCHECK
+        sCheckB=s;sCheckB.clipDirty=1;ensure_clip(&sCheckB);
+        sChecks++;
+        if(memcmp(&sCheckA.clip,&sCheckB.clip,sizeof(Matrix))||memcmp(&sCheckA.vec,&sCheckB.vec,sizeof(Matrix))||
+           memcmp(&sCheckA.pos,&sCheckB.pos,sizeof(Matrix))||memcmp(&sCheckA.proj,&sCheckB.proj,sizeof(Matrix))||
+           sCheckA.pvLevel!=sCheckB.pvLevel||sCheckA.pjLevel!=sCheckB.pjLevel||sCheckA.stackError!=sCheckB.stackError||
+           sCheckA.mode!=sCheckB.mode){
+            if(sCheckBad<8)fprintf(stderr,"[synccheck] read-back %lu: the shadow differs (clip %d vec %d pos %d proj %d levels %d/%d %d/%d)\n",
+                                   sChecks,!!memcmp(&sCheckA.clip,&sCheckB.clip,sizeof(Matrix)),
+                                   !!memcmp(&sCheckA.vec,&sCheckB.vec,sizeof(Matrix)),!!memcmp(&sCheckA.pos,&sCheckB.pos,sizeof(Matrix)),
+                                   !!memcmp(&sCheckA.proj,&sCheckB.proj,sizeof(Matrix)),sCheckA.pvLevel,sCheckB.pvLevel,
+                                   sCheckA.pjLevel,sCheckB.pjLevel);
+            sCheckBad++;
+        }
+        if((sChecks&(sChecks-1u))==0||sCheckBad==1)fprintf(stderr,"[synccheck] %lu read-backs, %lu differ\n",sChecks,sCheckBad);
+#endif
         sShadow=s;
+        sShadow.clipDirty=1;
+    }else if(sThreaded){
+        /* (worked out from the shadow's matrices, as the check did) */
         sShadow.clipDirty=1;
     }
     ensure_clip(sResults);

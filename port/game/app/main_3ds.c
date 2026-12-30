@@ -7283,6 +7283,30 @@ static void StartGeometryThread(s32 priority)
         NitroPort_Gx3dGroupCache = 0;
         NitroPort_Log("[gx3d] the draw groups' cache off (PORT_GX3D_GROUPS=0)");
     }
+    /* PORT_GPU_WBUFFER=0: the GPU path left out of W-buffered scenes again
+     * (port_gx3d.c), an A/B */
+    if (getenv("PORT_GPU_WBUFFER") != NULL && atoi(getenv("PORT_GPU_WBUFFER")) == 0) {
+        extern int NitroPort_Gx3dGpuWBuffer;
+
+        NitroPort_Gx3dGpuWBuffer = 0;
+        NitroPort_Log("[gx3d] the GPU path left out of W-buffered scenes (PORT_GPU_WBUFFER=0)");
+    }
+    /* PORT_GX3D_SEEN=N: a draw group in view tested again every N scenes
+     * (1 every scene, as before; port_gx3d.c), an A/B */
+    if (getenv("PORT_GX3D_SEEN") != NULL) {
+        extern int NitroPort_Gx3dSeenRetest;
+
+        NitroPort_Gx3dSeenRetest = atoi(getenv("PORT_GX3D_SEEN"));
+        NitroPort_Log("[gx3d] groups in view tested every %d scenes (PORT_GX3D_SEEN)", NitroPort_Gx3dSeenRetest);
+    }
+    /* PORT_GX3D_RBDRAIN=1: the game's matrix read-backs wait for the
+     * geometry thread again (port_gx3d.c), an A/B */
+    if (getenv("PORT_GX3D_RBDRAIN") != NULL && atoi(getenv("PORT_GX3D_RBDRAIN")) == 1) {
+        extern int NitroPort_Gx3dReadbackDrain;
+
+        NitroPort_Gx3dReadbackDrain = 1;
+        NitroPort_Log("[gx3d] matrix read-backs drain the geometry thread (PORT_GX3D_RBDRAIN=1)");
+    }
 #endif
     sGxRunning = 1;
     NitroPort_Gx3dStartThread(&ops);

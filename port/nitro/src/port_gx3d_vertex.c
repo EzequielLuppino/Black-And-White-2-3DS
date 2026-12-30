@@ -1006,6 +1006,10 @@ void NitroPort_Gx3dGpuPathVerticesRange(const NitroGx3dScene *scene,const NitroG
     float height=(float)((d->viewport[3]-d->viewport[1]+1)&0xFF);
     float l=*lo,h=*hi;
     uint32_t i;
+    /* (a W-buffered scene's exact depths, as build_triangle's: -1/W, its
+     * plane at a corner not moved out being the corner's own) */
+    int exact=((scene->swap_param&2u)!=0) &&
+               (!(scene->disp3dcnt&0x80u) || (scene->disp3dcnt&0x40u));
     if(i1>d->vcount)i1=d->vcount;
     for(i=i0;i<i1;i++){
         NitroGx3dVertex v;
@@ -1024,6 +1028,7 @@ void NitroPort_Gx3dGpuPathVerticesRange(const NitroGx3dScene *scene,const NitroG
         v.s=src[i].s/16.0f;v.t=src[i].t/16.0f;
         v.color=src[i].color;
         dd=put_vertex_toon(&out[i],&v,scene->swap_param,alpha,itw,ith,v.x/256.0f,v.y/256.0f,NULL);
+        if(exact)dd=-v.inv_w;
         depth[i]=dd;
         if(dd<l)l=dd;
         if(dd>h)h=dd;

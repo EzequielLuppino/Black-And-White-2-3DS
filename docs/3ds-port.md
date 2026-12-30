@@ -3048,3 +3048,16 @@ scene (core 1 ~2%): the commands' reading was ~50 instructions a vertex, the com
 `work_packets`' time is mostly the scene's state commands. `submit_vertex` (~200 a vertex: the transform's
 rows with their saturation, the ring's stores) is the cost; a loop of its own for such groups ~9% at best.
 Not kept.
+
+**The Pokemon Center (2026-12-30).** The user's recording there (`center-input.bin`, its geometry `gxrec-1886`)
+found three things. *Matrix read-backs:* the game read the clip matrix back ~8 times a frame, and each read drained
+the geometry thread on core 1 first, ~17 ms of waiting a frame. `NitroPort_Gx3dSyncResults` now answers from the
+shadow's matrices (`sShadow.clipDirty`), not the drained engine; the sync check (`-DGX3D_SYNCCHECK`) compared both
+in ~1,500 read-backs over all 14 recordings: none differed. `PORT_GX3D_RBDRAIN=1` (debug builds) drains again.
+*Box tests:* a draw group found in view skips its box test for the next `PORT_GX3D_SEEN` (4) times it's seen: the
+geometry thread 12.8 to 11.4 ms busy a frame, the stutters the same (core 0 was the limit). *W-buffered scenes:*
+the GPU path took no W-buffered scene (940 refused in the replay), so the Center's 2,579 triangles a scene went
+through the CPU's pipeline; it now takes them, the depth written as the CPU's `-1/W` (`port_gx3d_vertex.c`, `exact`):
+446 left to the CPU. Console A/B on the recording: stutters 6.4 to 1.4 a second, pictures shown 12.2 to 15
+a second; the user: "the pokemon center feels awesome". `PORT_GPU_WBUFFER=0` (debug builds) leaves them out again.
+

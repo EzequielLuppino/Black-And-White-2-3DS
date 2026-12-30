@@ -6181,7 +6181,10 @@ volatile int NitroPort_PicaGpuTint;
 static int gpu_path_wanted(const NitroGx3dScene *scene,int slot)
 {
     if(!scene->gpu_dcount)return 0;
-    if(scene->swap_param&2u){sGpuPathLeftOut++;return 0;}
+    {
+        extern int NitroPort_Gx3dGpuWBuffer;
+        if((scene->swap_param&2u) && !NitroPort_Gx3dGpuWBuffer){sGpuPathLeftOut++;return 0;}
+    }
     if(!sGpuIdx[slot] && !sGpuIdxFailed){
         sGpuIdx[slot]=linearAlloc(NITRO_GX3D_GPU_INDICES*sizeof(u16));
         if(!sGpuIdx[slot]){
