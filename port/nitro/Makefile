@@ -112,6 +112,10 @@ $(OUT)/port/%.o: $(PORT)/%.c
 # vertices ~0.5 ms less a scene on the console (2026-11-28).
 # The same results (no fused multiply-add on the 3DS's VFP), loops unrolled.
 $(OUT)/port/nitro/src/port_gx3d_vertex.o: PORT_CFLAGS_OWN += -O3
+# (Not port_gx3d.c: at -O3 the same scenes and ~9% fewer instructions in the
+# replay, but its thread 0.9 ms a frame slower on the console's walk, more
+# scenes left out; the larger code against the ARM11's instruction cache,
+# 2026-12-30.)
 # PORT_PROF=1: the geometry's code hooked for main_3ds.c's sampler (only
 # this file: with all the port's code hooked the console crashed at start)
 ifeq ($(PORT_PROF),1)
