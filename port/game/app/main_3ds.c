@@ -2322,7 +2322,6 @@ static int SubAsyncFrame(void)
     state = __atomic_load_n(&sSubAsyncState, __ATOMIC_ACQUIRE);
     if (state == SUBASYNC_DONE) {
         memcpy(sPixels[1], sSubAsyncPix, sizeof(sPixels[1]));
-        memcpy(sPixelsRight[1], sSubAsyncPix, sizeof(sPixelsRight[1]));
         sBottomSerial++;
         sSubAsyncTaken++;
         state = SUBASYNC_IDLE;
@@ -4273,9 +4272,9 @@ static void DisplayFrame(u64 perfT0)
             }
             if (sStereo) {
                 NitroPort_ComposeScreen(sUnder[0], &sSplit[0], img3dR, alphaR, sPixelsRight[0]);
-            } else {
-                memcpy(sPixelsRight[0], sPixels[0], sizeof(sPixels[0]));
             }
+            /* (the right eye's only with the slider up, composed then: copied
+             * otherwise for nothing, 96 KB a frame, 2026-12-29) */
         }
 #if PORT_DEBUG
         perfT2c = svcGetSystemTick();   /* (the top screen's compose done) */
@@ -4370,7 +4369,7 @@ static void DisplayFrame(u64 perfT0)
             } else if (sSubThread != NULL || sSubComposedSerial != sSubSerial + 1u ||
                 sSubComposedMb != sSplit[1].masterBright || sSubComposedHas3d != sSplit[1].has3d) {
                 NitroPort_ComposeScreen(sUnder[1], &sSplit[1], NULL, NULL, sPixels[1]);
-                memcpy(sPixelsRight[1], sPixels[1], sizeof(sPixels[1]));
+                /* (no right eye for the lower screen: sPixelsRight[1] read nowhere) */
                 sBottomSerial++;
                 sSubComposedSerial = sSubThread == NULL ? sSubSerial + 1u : 0;
                 sSubComposedMb = sSplit[1].masterBright;
