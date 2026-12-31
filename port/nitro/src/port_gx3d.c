@@ -2758,9 +2758,12 @@ static void gpu_stage(unsigned kind,const GeoVertex *const *p,const PolyCtx *pc)
 static void gpu_emit(unsigned kind,GeoVertex *p0,GeoVertex *p1,GeoVertex *p2,GeoVertex *p3)
 {
     uint32_t attr=s.attr|s.stereoFlat;
+    /* (each vertex: the GPU draws a quad whole. One of a quad across the
+     * view's side whose first triangle was all outside it was left unlit,
+     * its colour the one before, 2026-12-31) */
     if(!(p0->lit&p1->lit&p2->lit&(kind?p3->lit:1u))){
-        if(!(p0->outside&p1->outside&p2->outside)){light_vertex(p0);light_vertex(p1);light_vertex(p2);}
-        if(kind && !(p0->outside&p2->outside&p3->outside)){light_vertex(p0);light_vertex(p2);light_vertex(p3);}
+        light_vertex(p0);light_vertex(p1);light_vertex(p2);
+        if(kind)light_vertex(p3);
     }
     if(sStageB){
         PolyJob *j;

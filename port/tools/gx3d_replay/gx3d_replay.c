@@ -84,6 +84,20 @@ void NitroPort_Gx3dScenePublished(void)
     }
     count = NitroPort_Gx3dBuildBatchesDepths(scene, sVertices, NITRO_GX3D_PICA_MAX_VERTICES, sBatches,
                                              sizeof(sBatches) / sizeof(sBatches[0]), &nb, &lost, sDepths);
+    if (scene->gpu_dcount && scene->gpu_verts) {
+        /* (the GPU path's vertices, as the 3DS program's drawing thread
+         * works them out each scene: the profile's share of them) */
+        static NitroGx3dGpuVertex gv[NITRO_GX3D_GPU_VERTS];
+        static float gd[NITRO_GX3D_GPU_VERTS];
+        float lo = 3.0e38f, hi = -3.0e38f;
+        unsigned d;
+
+        for (d = 0; d < scene->gpu_dcount; d++) {
+            const NitroGx3dGpuDraw *g = &scene->gpu_draws[d];
+
+            NitroPort_Gx3dGpuPathVertices(scene, g, gv + g->vfirst, gd + g->vfirst, &lo, &hi);
+        }
+    }
     /* GX3D_EDGEINFO=1: each scene's DISP3DCNT and edge-marking registers
      * (which of the DS's outline features a recording uses) */
     if (getenv("GX3D_EDGEINFO") != NULL) {
@@ -169,8 +183,78 @@ void NitroPort_Gx3dScenePublished(void)
         uint32_t g = fnv(2166136261u, sVertices, count * sizeof(sVertices[0]));
 
         g = fnv(g, sDepths, count * sizeof(sDepths[0]));
-        fprintf(sDump, "scene %lu tris %u %08lx batches %u verts %u %08lx\n", sScenes, (unsigned)scene->count,
-                (unsigned long)h, (unsigned)nb, (unsigned)count, (unsigned long)g);
+        {
+            /* (the GPU path's: its draws, vertices and indices, field by field) */
+            uint32_t q = 2166136261u;
+            unsigned d;
+
+            for (d = 0; d < scene->gpu_dcount && scene->gpu_draws; d++) {
+                const NitroGx3dGpuDraw *gd = &scene->gpu_draws[d];
+
+                q = fnv(q, gd->viewport, sizeof(gd->viewport));
+                q = fnv(q, &gd->polygon_attr, sizeof(gd->polygon_attr));
+                q = fnv(q, &gd->texture_param, sizeof(gd->texture_param));
+                q = fnv(q, &gd->palette_base, sizeof(gd->palette_base));
+                q = fnv(q, &gd->vfirst, sizeof(gd->vfirst));
+                q = fnv(q, &gd->vcount, sizeof(gd->vcount));
+                q = fnv(q, &gd->ifirst, sizeof(gd->ifirst));
+                q = fnv(q, &gd->icount, sizeof(gd->icount));
+            }
+            for (d = 0; d < scene->gpu_vcount && scene->gpu_verts; d++) {
+                const NitroGx3dGpuSrc *gv = &scene->gpu_verts[d];
+
+                q = fnv(q, gv->clip, sizeof(gv->clip));
+                q = fnv(q, &gv->s, sizeof(gv->s));
+                q = fnv(q, &gv->t, sizeof(gv->t));
+                q = fnv(q, &gv->color, sizeof(gv->color));
+            }
+            if (scene->gpu_indices)
+                q = fnv(q, scene->gpu_indices, scene->gpu_icount * sizeof(scene->gpu_indices[0]));
+            if (getenv("GX3D_SAMEDRAWS") != NULL && scene->gpu_verts) {
+                /* (GX3D_SAMEDRAWS=1: how many of the GPU path's draws, and
+                 * their vertices, are the scene before's to the bit, by their
+                 * state and vertices) */
+                static uint32_t prevH[NITRO_GX3D_GPU_DRAWS], prevN;
+                static uint32_t curH[NITRO_GX3D_GPU_DRAWS];
+                static unsigned long sameD, allD, sameV, allV;
+                unsigned dd, k2;
+
+                for (dd = 0; dd < scene->gpu_dcount; dd++) {
+                    const NitroGx3dGpuDraw *gd = &scene->gpu_draws[dd];
+                    uint32_t hh = fnv(2166136261u, &gd->polygon_attr, 12);
+
+                    hh = fnv(hh, gd->viewport, sizeof(gd->viewport));
+                    hh = fnv(hh, &scene->gpu_verts[gd->vfirst], gd->vcount * sizeof(NitroGx3dGpuSrc));
+                    curH[dd] = hh;
+                    allD++;
+                    allV += gd->vcount;
+                    for (k2 = 0; k2 < prevN; k2++)
+                        if (prevH[k2] == hh) {
+                            sameD++;
+                            sameV += gd->vcount;
+                            break;
+                        }
+                }
+                memcpy(prevH, curH, scene->gpu_dcount * sizeof(curH[0]));
+                prevN = scene->gpu_dcount;
+                fprintf(sDump, "samedraws %lu of %lu, vertices %lu of %lu\n", sameD, allD, sameV, allV);
+            }
+            if (getenv("GX3D_DUMPV") != NULL && (unsigned long)atoi(getenv("GX3D_DUMPV")) == sScenes) {
+                /* (GX3D_DUMPV=n: scene n's GPU vertices and indices, a line each) */
+                for (d = 0; d < scene->gpu_vcount; d++) {
+                    const NitroGx3dGpuSrc *gv = &scene->gpu_verts[d];
+
+                    fprintf(sDump, "v %u %d %d %d %d s %d t %d c %04x\n", d, gv->clip[0], gv->clip[1], gv->clip[2],
+                            gv->clip[3], gv->s, gv->t, gv->color);
+                }
+                for (d = 0; d < scene->gpu_icount; d++)
+                    fprintf(sDump, "i %u %u\n", d, scene->gpu_indices[d]);
+            }
+            fprintf(sDump, "scene %lu tris %u %08lx batches %u verts %u %08lx gpu %u %u %u %08lx\n", sScenes,
+                    (unsigned)scene->count, (unsigned long)h, (unsigned)nb, (unsigned)count, (unsigned long)g,
+                    (unsigned)scene->gpu_dcount, (unsigned)scene->gpu_vcount, (unsigned)scene->gpu_icount,
+                    (unsigned long)q);
+        }
     }
 #endif
     NitroPort_Gx3dReleaseScene(scene);

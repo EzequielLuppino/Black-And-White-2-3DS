@@ -3119,3 +3119,24 @@ the town. Console A B B A on the walk: engine A's 2D in seconds 27-30 ~11.5 to ~
 speed. Not yet: the screen's text fading in and out (BLDY's steps, with the hidden flakes moved too: BLDY's own
 way needs OAM unchanged) and the fade back to the town (an alpha blend on BG3 over the 3D, which keeps the flakes
 from the GPU) are still drawn whole.
+
+**The Pokemon Center with the slider up, both cores full (2026-12-31).** After the Center's fixes it shows ~20 3D
+pictures a second in its busiest views (the counter), 2 and 3 V-blanks apart by turns and 1-3 a second 6-7 apart: the
+geometry thread (core 1) made ~23 of the 30 scenes a second, and core 0 had the game (~6.9 ms a frame), the display
+(~3.6 ms) and the 3D's drawing (~11.6 ms a scene for both eyes: the GPU path's vertices' screen positions and depths
+2.7-3.4 ms, their depths spread 1.1, the setup 1.3-1.8, the CPU path's triangles 1.0, eye 0's list 2-3, the second eye
+~1.8). Tried, console A B B A on the recorded walk, none kept:
+- Each picture held till a set time after its scene (the pace): the 3-V-blank gaps 26% to 11-15%, but gaps of 7+
+  doubled and 50-100 ms of lag; the user's play no better. `~/pokebw2-backups/console-2026-12-30/pace2.patch`.
+- The audio thread on core 0: 1.5 more pictures a second, slightly more long gaps and slow game frames.
+- Draw groups whose box is inside the view taken whole by the GPU path (their vertices through the matrix, their
+  polygons made and their sides tested by the second stage on core 0; bit for bit the same scenes in the replay):
+  the geometry thread 15.2 to 13.1 ms a frame, scenes left out 3.7-4.9 to 1.9-2.7 a second, game frames over 33 ms
+  5.5-7.2% to 4.5%, but the pictures shown the same: core 0 is the limit then. The user saw no change.
+  `~/pokebw2-backups/console-2026-12-30/gpu-groups.patch` (with `PORT_GX3D_DEFER=0`).
+A steady 30 there needs ~20% off core 0 as well, and what's left there is the game's own work and math that must
+match the CPU path's to the bit. Kept from it: the GPU path lights every vertex of a polygon (`gpu_emit`: a quad
+across the view's side whose first triangle was all outside it left a vertex unlit, its colour the one before), and
+the replay's dump hashes the GPU path's draws, vertices and indices (`GX3D_DUMPV=n` lists scene n's,
+`GX3D_SAMEDRAWS=1` counts the draws the same as the scene before's) and works out the GPU path's vertices as the
+drawing thread does, for the profile.
