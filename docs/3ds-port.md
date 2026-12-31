@@ -3104,5 +3104,18 @@ left in the picture's state for the weather's way, drawn before the sign. The 2D
 `REC_OBJSIGN=3`) has every frame of the 16 recordings as the console had it; engine A drawn 17 to 1 times in the
 town's snow, 95 to 2 at a crossing in it. Console, the walk in snow (`PORT_OBJS_GPU=0` the old way): 5.6-5.8 to
 14.8 pictures a second, then with the sign's fix 19-20 (the crossings 15.6 to 23); the user's own play in the snow
-26.1 a second, 0.6 stutters. Not yet: a building's door in the snow (the 3D layer off, the flakes over a still
-picture) is still drawn by the CPU.
+26.1 a second, 0.6 stutters.
+
+**The season's screen over the snow (2026-12-30).** What looked like a building's door being slow in the snow was
+the season's screen ("Winter", shown on going outside the first time after the season changed: the test save is
+autumn's): the 3D off, BG3 (priority 0) black all over, the flakes (priority 3) still falling behind it. Each
+move marked their lines, and engine A was drawn whole on the CPU about 30 times a second, ~15 ms each, for a picture
+that didn't change. `ObjCoverLines` finds each line's text BG opaque all across it (every pixel of the tiles it
+shows there not 0, a word at a time), now and in the registers drawn last, with no windows and no alpha blend with
+the sprites under it; `OamChangedLines` then leaves out a changed sprite behind it on those lines
+(`MarkObjLinesCovered`). `PORT_OBJ_COVER=0` marks them all again. The 2D replay: no picture of the 16 recordings
+differs; the season's screen drawn 17 to 2 times; the check ~0.36 ms a frame there (ARM profile), next to nothing in
+the town. Console A B B A on the walk: engine A's 2D in seconds 27-30 ~11.5 to ~7 ms a frame, second 30 at full
+speed. Not yet: the screen's text fading in and out (BLDY's steps, with the hidden flakes moved too: BLDY's own
+way needs OAM unchanged) and the fade back to the town (an alpha blend on BG3 over the 3D, which keeps the flakes
+from the GPU) are still drawn whole.

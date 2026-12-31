@@ -10580,6 +10580,102 @@ static int BgDirtyLines(int engine, const u8 *io, const u8 *was, const u32 *dirt
     return 1;
 }
 
+/* (engine A's sprites' lines' check) Each line's priority of a text BG
+ * opaque all across it (every pixel of each tile it shows there not 0), in
+ * front of the sprites behind it, now and in the picture drawn last (was:
+ * its registers; BgDirtyLines marks the lines whose maps or tiles changed),
+ * in cover (4: none). The sprites behind it don't show there: the season's
+ * screen (Winter, its BG3 black all over) over a weather's flakes, still
+ * falling behind it, drew all of it again each frame, ~15 ms each on the
+ * Old 3DS, 2026-12-30. 0 if none can: no windows, the normal display; no
+ * alpha blend with the sprites under such a BG. */
+static int ObjCoverLines(const u8 *io, const u8 *was, int xFrom, int xTo, u8 *cover)
+{
+    const u8 *shadow = sMapShadowA;
+    const u32 mask = 0x7FFFFu;
+    u32 dispcnt = Rd32(io, 0), dispWas = Rd32(was, 0);
+    u16 bldcnt = Rd16(io, 0x50), bldWas = Rd16(was, 0x50);
+    static u8 memo[1024];
+    Engine e;
+    int bg, any = 0;
+
+    memset(cover, 4, H);
+    if (((dispcnt | dispWas) & 0xE080u) || ((dispcnt >> 16) & 3) != 1 || ((dispWas >> 16) & 3) != 1) {
+        return 0;
+    }
+    memset(&e, 0, sizeof(e));
+    e.isA = 1;
+    for (bg = 0; bg < 4; bg++) {
+        u16 bgcnt = Rd16(io, 8 + (u32)bg * 2);
+        int prio = bgcnt & 3, row;
+        u32 sz, mapW, mapH, blocksX, mapBase, charBase, tileBytes, hofs, vofs;
+
+        if (!(dispcnt & dispWas & (0x100u << bg)) || BgKind(&e, bg, dispcnt) != BG_TEXT ||
+            BgKind(&e, bg, dispWas) != BG_TEXT || bgcnt != Rd16(was, 8 + (u32)bg * 2) || (bgcnt & 0x40)) {
+            continue;
+        }
+        if ((((bldcnt >> 6) & 3) == 1 && (bldcnt & (1u << bg)) && (bldcnt & 0x1000)) ||
+            (((bldWas >> 6) & 3) == 1 && (bldWas & (1u << bg)) && (bldWas & 0x1000))) {
+            continue;   /* (blended with what's under it: a sprite there shows) */
+        }
+        sz = bgcnt >> 14;
+        mapW = 256u << (sz & 1);
+        mapH = 256u << (sz >> 1);
+        blocksX = (sz & 1) ? 2u : 1u;
+        mapBase = ScreenBase(&e, bgcnt, dispcnt);
+        charBase = CharBase(&e, bgcnt, dispcnt);
+        tileBytes = (bgcnt & 0x80) ? 64u : 32u;
+        hofs = Rd16(io, 0x10 + (u32)bg * 4) & 0x1FFu;
+        vofs = Rd16(io, 0x12 + (u32)bg * 4) & 0x1FFu;
+        memset(memo, 0, sizeof(memo));   /* (each tile's: 1 opaque, 2 not) */
+        for (row = 0; row <= H / 8; row++) {
+            int y0 = row * 8 - (int)(vofs & 7u), y, col, c0, c1, opaque = 1;
+            u32 ty;
+
+            if (y0 >= H) {
+                break;
+            }
+            ty = ((vofs >> 3) + (u32)row) & (mapH / 8u - 1u);
+            c0 = ((int)hofs + xFrom) >> 3;
+            c1 = ((int)hofs + xTo - 1) >> 3;
+            for (col = c0; col <= c1 && opaque; col++) {
+                u32 tx = (u32)col & (mapW / 8u - 1u);
+                u32 at = (mapBase + ((tx >> 5) + (ty >> 5) * blocksX) * 0x800u + (((ty & 31u) * 32u + (tx & 31u)) * 2u)) &
+                         mask;
+                u32 tile = Rd16(shadow, at) & 0x3FFu, k, from;
+
+                if (memo[tile] == 0) {
+                    /* (a word at a time: one of its pixels 0, a nibble or a
+                     * byte of it 0) */
+                    u32 lo = tileBytes == 64u ? 0x01010101u : 0x11111111u, hi = lo << (tileBytes == 64u ? 7 : 3);
+
+                    from = (charBase + tile * tileBytes) & mask & ~3u;
+                    memo[tile] = 1;
+                    for (k = 0; k < tileBytes; k += 4) {
+                        u32 w = Rd32(shadow, (from + k) & mask);
+
+                        if ((w - lo) & ~w & hi) {
+                            memo[tile] = 2;
+                            break;
+                        }
+                    }
+                }
+                opaque = memo[tile] == 1;
+            }
+            if (!opaque) {
+                continue;
+            }
+            for (y = y0 < 0 ? 0 : y0; y < y0 + 8 && y < H; y++) {
+                if (prio < cover[y]) {
+                    cover[y] = (u8)prio;
+                    any = 1;
+                }
+            }
+        }
+    }
+    return any;
+}
+
 /* (each engine's pictures drawn again by Render2D*IfChanged, and why:
  * NitroPort_Render2DChangeStats) */
 static volatile unsigned sChangedSmall[2], sChangedVram[2];
@@ -10773,10 +10869,20 @@ static void DrawChanged(int engine, u16 *under, NitroRender2DSplit *split, int g
  * map row is one tile of one colour a row, all along: the title's logo
  * screen scrolls its band of ice across, and nothing else, every frame. */
 /* (OamChangedLines) The lines an OAM entry's sprite is on, marked. */
+static void MarkObjLinesCovered(const u8 *oam, int i, u8 *lines, const u8 *cover);
+
 static void MarkObjLines(const u8 *oam, int i, u8 *lines)
 {
+    MarkObjLinesCovered(oam, i, lines, NULL);
+}
+
+/* (as MarkObjLines) cover (if not NULL): each line's priority of the BG
+ * in front of everything else there (ObjCoverLines; 4: none): a sprite
+ * behind it isn't seen on that line, nor marked. */
+static void MarkObjLinesCovered(const u8 *oam, int i, u8 *lines, const u8 *cover)
+{
     u16 a0 = Rd16(oam, (u32)i * 8u), a1 = Rd16(oam, (u32)i * 8u + 2u);
-    int shape = (a0 >> 14) & 3, y = a0 & 0xFF, h, k;
+    int shape = (a0 >> 14) & 3, y = a0 & 0xFF, h, k, prio = (Rd16(oam, (u32)i * 8u + 4u) >> 10) & 3;
 
     if ((!(a0 & 0x100) && (a0 & 0x200)) || shape == 3) {
         return;   /* (hidden) */
@@ -10788,7 +10894,7 @@ static void MarkObjLines(const u8 *oam, int i, u8 *lines)
     for (k = 0; k < h; k++) {
         int line = (y + k) & 0xFF;
 
-        if (line < H) {
+        if (line < H && (cover == NULL || prio <= cover[line])) {
             lines[line] = 1;
         }
     }
@@ -10835,7 +10941,7 @@ static int ObjPaletteLines(u32 dispcnt, const u8 *oam, const u8 *plttWas, const 
  * of four entries) changed: the lines of the sprites that use them. On a
  * DS-sized canvas (ScrollOnlyLines' checks): the PRESS START of the logo
  * screen blinks every 32 frames, which drew all of it again (2026-11-26). */
-static void OamChangedLines(const u8 *was, const u8 *now, u8 *lines)
+static void OamChangedLines(const u8 *was, const u8 *now, u8 *lines, const u8 *cover)
 {
     int i;
 
@@ -10843,8 +10949,8 @@ static void OamChangedLines(const u8 *was, const u8 *now, u8 *lines)
         const u8 *a = was + i * 8, *b = now + i * 8;
 
         if (memcmp(a, b, 6) != 0) {
-            MarkObjLines(was, i, lines);
-            MarkObjLines(now, i, lines);
+            MarkObjLinesCovered(was, i, lines, cover);
+            MarkObjLinesCovered(now, i, lines, cover);
         }
         if (Rd16(a, 6) != Rd16(b, 6)) {
             int group = i >> 2, j;
@@ -11317,7 +11423,7 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
         if (scrollOnly && noScroll != last[e].noScroll) {
             int y;
 
-            OamChangedLines(last[e].oam, oamNow, mark);
+            OamChangedLines(last[e].oam, oamNow, mark, NULL);
             for (y = 0; y < H && !mark[y]; y++) {
             }
             lo = y;
@@ -11444,7 +11550,23 @@ static int SplitIfChanged(int engine, u16 *under, NitroRender2DSplit *split)
 
         CHECK_PART(3);
         /* (BgDirtyLines marked the changed maps' and tiles' lines) */
-        OamChangedLines(last[e].oam, oamNow, mark);
+        {
+            /* (the sprites behind a BG opaque all across a line: not seen
+             * there. PORT_OBJ_COVER=0: marked) */
+            static int coverOn = -1;
+            static u8 cover[H];
+
+            if (coverOn < 0) {
+                const char *v = getenv("PORT_OBJ_COVER");
+
+                coverOn = v == NULL || atoi(v) != 0;
+            }
+            OamChangedLines(last[e].oam, oamNow, mark,
+                            coverOn && ObjCoverLines(sState[0].io, last[e].regs, split->width > W ? -split->origin : 0,
+                                                     split->width > W ? split->width - split->origin : W, cover)
+                                ? cover
+                                : NULL);
+        }
         for (y = 0; y < H && !mark[y]; y++) {
         }
         lo = y;
