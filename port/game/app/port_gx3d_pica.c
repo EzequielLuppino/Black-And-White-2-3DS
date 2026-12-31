@@ -191,8 +191,14 @@ enum{CTX_FLAGS=0x20,CTX_FRAGOP=0xd8,CTX_ALPHATEST=0xf0,CTX_DEPTHTEST=0xfc,CTX_AL
 #define C3DIF_TEXALL (7u<<23)
 static int sDirStateOn=-1;
 static u32 sDirectFx,sDirectTex;
+/* (set through the GPU path's draws: their state through citro3d's own
+ * update. Written directly, the right eye lost some of their polygons now
+ * and then with the slider up, the left eye's never: a cliff's foot gone
+ * for a frame, 2026-12-31) */
+static int sDirectHeld;
 static int direct_on(void)
 {
+    if(sDirectHeld)return 0;
     if(sDirStateOn<0){
         const char *v=getenv("PORT_DIRECT_STATE");
         int ok;
@@ -6423,6 +6429,7 @@ static void gpu_path_draw(const NitroGx3dScene *scene)
      * 2026-12-11) */
     fx_reset();
     sBoundTexKnown=0;
+    sDirectHeld=1;
     for(d=0;d<sGpuPathN;d++){
         const GpuPathDraw *g=&sGpuPath[d];
         uint32_t attr=g->attr;
@@ -6447,6 +6454,7 @@ static void gpu_path_draw(const NitroGx3dScene *scene)
     }
     batch_stereo(0);
     C3Di_UpdateContext();
+    sDirectHeld=0;
 }
 
 static int pica_render(const NitroGx3dScene *scene, unsigned *dropped);
