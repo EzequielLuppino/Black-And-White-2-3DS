@@ -2572,6 +2572,12 @@ int NitroPort_Gx3dGpuSides=1;
  * PORT_GPU_WBUFFER=0 (debug builds): left out of them, as before. */
 int NitroPort_Gx3dGpuWBuffer=1;
 static int sGpuRun, sGpuRunOpen, sGpuLastWBuffer, sGpuStoreState;
+/* (the scene before W-buffered: the polygons crossing the view's sides
+ * left to the CPU path in this one. On the GPU path, a battle's background
+ * had a dotted black seam from the screen's left edge in one eye, the
+ * PICA's clipping and the CPU's not meeting along a shared edge,
+ * 2026-12-31) */
+static int sGpuSidesW;
 static uint32_t sGpuKeyAttr, sGpuKeyTex, sGpuKeyPltt, sGpuKeySerial;
 static unsigned sGpuRunFrom;   /* (sDiag.vertices where the run began: its length) */
 #define GPU_HIST 256u
@@ -2664,6 +2670,7 @@ static void gpu_scene_end(uint32_t swapParam)
      * exact depths, port_gx3d_pica.c, and the next scene all on the CPU
      * path) */
     sGpuLastWBuffer=!NitroPort_Gx3dGpuWBuffer && (swapParam&2u)!=0;
+    sGpuSidesW=(swapParam&2u)!=0;
 }
 /* (the vertex's run changed, or none was open: the one before noted for
  * the history, the new one on the GPU path or not) */
@@ -2807,7 +2814,7 @@ static inline __attribute__((always_inline)) void emit_any(unsigned kind,GeoVert
      * otherwise than the triangle's own (build_triangle's screen clamp),
      * and such polygons flickered against those behind them at the
      * screen's left edge, 2026-12-11) */
-    if(sGpuRun && !((p0->outside|p1->outside|p2->outside|(kind?p3->outside:0u))&(NitroPort_Gx3dGpuSides?0x30u:0x3Fu)) &&
+    if(sGpuRun && !((p0->outside|p1->outside|p2->outside|(kind?p3->outside:0u))&(NitroPort_Gx3dGpuSides && !sGpuSidesW?0x30u:0x3Fu)) &&
        p0->clip[3]>0 && p1->clip[3]>0 && p2->clip[3]>0 && (!kind || p3->clip[3]>0)){
         if(!gpu_culled())gpu_emit(kind,p0,p1,p2,p3);
         else sDiag.polygons++;
